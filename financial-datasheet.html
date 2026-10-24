@@ -424,7 +424,10 @@
         <div class="fd-sub">Multi-applicant 3-year ITR assessment matrix with live 2-Yr Average & Considered Income
           calculations.</div>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <select id="standalone-fd-app-picker" style="padding:6px 10px;border-radius:6px;border:1.5px solid var(--line);font-size:12px;font-weight:700;color:var(--navy);background:#fff;max-width:240px;" onchange="if(this.value) fetchLoanApplicationStandalone(this.value)">
+          <option value="">-- Link Loan Application --</option>
+        </select>
         <button class="btn btn-ghost" onclick="fdResetPreset()">⚡ Reset Matrix</button>
         <button class="btn btn-success" onclick="fdSave()">💾 Save</button>
         <button class="btn btn-amber" onclick="fdExportExcel()">⬇ Export Excel</button>
@@ -492,11 +495,7 @@
     try {
       const saved = localStorage.getItem('sf_fd_standalone');
       if (saved) {
-        if (saved.toLowerCase().includes('padiya') || saved.toLowerCase().includes('padia') || saved.toLowerCase().includes('govind')) {
-          localStorage.removeItem('sf_fd_standalone');
-        } else {
-          fdData = JSON.parse(saved);
-        }
+        fdData = JSON.parse(saved);
       }
     } catch (e) { }
 
@@ -1591,9 +1590,24 @@
         aoaGst.push([]);
       });
       const wsGst = XLSX.utils.aoa_to_sheet(aoaGst);
-      XLSX.utils.book_append_sheet(wb, wsGst, 'GST Details');
+      const stamp = new Date().toISOString().slice(0, 10);
+      const fileName = `Financial_Datasheet_${stamp}.xlsx`;
 
-      XLSX.writeFile(wb, `Financial_Datasheet_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      // Also save directly into configured export folder on server
+      try {
+        const b64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
+        fetch('/api/save-export-file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fileName, data: b64, isBase64: true })
+        }).then(r => r.json()).then(d => {
+          if (d && d.success) {
+            console.log('Saved datasheet to configured folder:', d.filePath);
+          }
+        }).catch(() => {});
+      } catch (_) { }
+
+      XLSX.writeFile(wb, fileName);
     }
 
     function fdImportExcel(evt) {
@@ -1940,6 +1954,208 @@
         fdExportExcel();
       }
     }
+
+    /* ── Standalone App Sync & Fetch ── */
+    let standaloneAppsList = [];
+
+    async function loadApplicationsDropdownStandalone() {
+      const picker = document.getElementById('standalone-fd-app-picker');
+      if (!picker) return;
+      
+      let apps = [];
+      try {
+        const res = await fetch('/applications');
+        if (res.ok) {
+          apps = await res.json();
+        }
+      } catch (e) {
+        console.warn('API fetch warning in standalone datasheet:', e);
+      }
+
+      try {
+        const loc = JSON.parse(localStorage.getItem('sf_applications_local') || '[]');
+        if (Array.isArray(loc) && loc.length) {
+          const map = new Map();
+          apps.forEach(a => map.set(String(a.appNo || a.app_no || a.id), a));
+          loc.forEach(a => {
+            const k = String(a.appNo || a.app_no || a.id);
+            if (!map.has(k)) map.set(k, a);
+            else map.set(k, Object.assign({}, map.get(k), a));
+          });
+          apps = Array.from(map.values());
+        }
+      } catch (e) {}
+
+      standaloneAppsList = apps;
+      const curVal = picker.value;
+      picker.innerHTML = '<option value="">-- Link Loan Application --</option>';
+      apps.forEach(app => {
+        const opt = document.createElement('option');
+        const num = app.appNo || app.app_no || app.id || 'APP';
+        const name = [app.firstName, app.middleName, app.lastName].filter(Boolean).join(' ') || app.businessName || app.applicantName || 'Applicant';
+        const cat = app.loanType || app.loanCategory || 'Loan';
+        opt.value = num;
+        opt.textContent = `${num} — ${name} (${cat})`;
+        picker.appendChild(opt);
+      });
+      if (curVal) picker.value = curVal;
+    }
+
+    function fetchLoanApplicationStandalone(explicitId) {
+      const picker = document.getElementById('standalone-fd-app-picker');
+      const appId = explicitId || (picker ? picker.value : '');
+      if (!appId) {
+        alert('Please select an application to fetch.');
+        return;
+      }
+      const q = String(appId).toLowerCase().trim();
+      let app = standaloneAppsList.find(a => 
+        (a.appNo && String(a.appNo).toLowerCase() === q) || 
+        (a.id && String(a.id).toLowerCase() === q) ||
+        (a.app_no && String(a.app_no).toLowerCase() === q)
+      );
+      if (!app) {
+        try {
+          const loc = JSON.parse(localStorage.getItem('sf_applications_local') || '[]');
+          app = loc.find(a => 
+            (a.appNo && String(a.appNo).toLowerCase() === q) || 
+            (a.id && String(a.id).toLowerCase() === q) ||
+            (a.app_no && String(a.app_no).toLowerCase() === q)
+          );
+        } catch (_) {}
+      }
+      if (!app) {
+        alert(`Application "${appId}" not found in local or server records.`);
+        return;
+      }
+
+      applyAppToDatasheet(app);
+    }
+
+    function applyAppToDatasheet(app) {
+      if (!app) return;
+      const isBiz = (app.applicantType || '').toLowerCase().includes('business') || (app.applicantType || '').toLowerCase().includes('self');
+      fdData.borrowerType = isBiz ? 'Business' : 'Salaried';
+
+      const fullName = [app.firstName, app.middleName, app.lastName].filter(Boolean).join(' ').trim()
+        || (isBiz ? (app.businessName || 'Primary Applicant') : 'Primary Applicant');
+      const dojVal = app.doj || app.empDoj || '';
+      const vintageVal = isBiz ? (app.businessVintage || app.currVintage || '') : (app.empVintage || app.currVintage || app.totalExperience || '');
+      const employerVal = isBiz ? (app.businessName || '') : (app.employerName || app.companyName || '');
+      const dobVal = app.dob || '';
+      const ageVal = dobVal ? calcAgeFromDob(dobVal) : (app.age || '');
+      const addressVal = isBiz ? (app.businessAddress || app.officeAddress || app.currAddress || '') : (app.officeAddress || app.currAddress || '');
+
+      const y1Turnover = isBiz ? (Number(app.annualIncome) || Number(app.turnover) || 0) : 0;
+      const y1NetIncome = isBiz
+        ? (Number(app.netIncome) || (app.annualIncome ? Math.round(Number(app.annualIncome) / 12) : 0))
+        : (Number(app.monthlyIncome) || (Number(app.annualIncome) ? Math.round(Number(app.annualIncome) / 12) : 0) || Number(app.netIncome) || 0);
+
+      fdData.entities = [
+        {
+          id: "ent-1",
+          role: "Applicant",
+          name: fullName,
+          doj: dojVal,
+          vintage: vintageVal,
+          employer: employerVal,
+          dob: dobVal,
+          age: ageVal,
+          businessAddress: addressVal,
+          years: [
+            { date: "FY 2024-25", turnover: y1Turnover, netIncome: y1NetIncome, depreciation: 0, interest: 0, rent: 0, addIncome: 0, taxPaid: 0 },
+            { date: "FY 2023-24", turnover: 0, netIncome: 0, depreciation: 0, interest: 0, rent: 0, addIncome: 0, taxPaid: 0 },
+            { date: "FY 2022-23", turnover: 0, netIncome: 0, depreciation: 0, interest: 0, rent: 0, addIncome: 0, taxPaid: 0 }
+          ]
+        }
+      ];
+
+      if (app.hasCoborrower) {
+        const cbs = Array.isArray(app.coborrower) ? app.coborrower : (Array.isArray(app.coborrowers) ? app.coborrowers : (app.coborrower ? [app.coborrower] : []));
+        cbs.forEach((cb, cbIdx) => {
+          if (!cb) return;
+          const cbName = [cb.firstName, cb.middleName, cb.lastName].filter(Boolean).join(' ').trim() || `Co-Applicant ${cbIdx + 1}`;
+          const cbDob = cb.dob || '';
+          const cbAge = cbDob ? calcAgeFromDob(cbDob) : (cb.age || '');
+          const cbBiz = (cb.applicantType || '').toLowerCase().includes('business');
+          fdData.entities.push({
+            id: "ent-" + (cbIdx + 2),
+            role: "Co-Applicant " + (cbIdx + 1),
+            name: cbName,
+            doj: cb.doj || '',
+            vintage: cb.currVintage || cb.empVintage || '',
+            employer: cb.companyName || cb.businessName || '',
+            dob: cbDob,
+            age: cbAge,
+            businessAddress: cb.officeAddress || cb.businessAddress || '',
+            years: [
+              { date: "FY 2024-25", turnover: cbBiz ? (Number(cb.annualIncome) || 0) : 0, netIncome: Number(cb.monthlyIncome) || 0, depreciation: 0, interest: 0, rent: 0, addIncome: 0, taxPaid: 0 },
+              { date: "FY 2023-24", turnover: 0, netIncome: 0, depreciation: 0, interest: 0, rent: 0, addIncome: 0, taxPaid: 0 },
+              { date: "FY 2022-23", turnover: 0, netIncome: 0, depreciation: 0, interest: 0, rent: 0, addIncome: 0, taxPaid: 0 }
+            ]
+          });
+        });
+      }
+
+      if (!fdData.dealSummary) fdData.dealSummary = {};
+      if (app.loanAmount) fdData.dealSummary.loanRequested = Number(app.loanAmount) || 0;
+      if (app.tenure) fdData.dealSummary.tenureMonths = (Number(app.tenure) || 20) * 12;
+      if (app.loanType) fdData.dealSummary.loanType = app.loanType;
+      if (app.roi) fdData.dealSummary.roi = Number(app.roi) || 8.5;
+      if (app.loanPurpose) fdData.dealSummary.endUse = app.loanPurpose;
+
+      // Existing obligations
+      const obList = Array.isArray(app.obligations) ? app.obligations : (Array.isArray(app.existingLoans) ? app.existingLoans : []);
+      if (obList && obList.length > 0) {
+        fdData.loans = obList.map((ob, idx) => ({
+          id: 'loan-' + (idx + 1),
+          loanBelongsTo: ob.belongsTo || fullName || 'Applicant',
+          loanProvider: ob.bankName || ob.institution || ob.bank || 'Bank',
+          type: ob.loanType || ob.type || 'Personal Loan',
+          amount: Number(ob.sanctionedAmount || ob.amount || ob.loanAmount) || 0,
+          tenure: ob.tenureMonths || ob.tenure || '',
+          startDate: ob.startDate || '',
+          emi: Number(ob.emi || ob.monthlyEmi) || 0,
+          emiPaid: ob.emiPaid || '',
+          outstanding: Number(ob.outstanding || ob.balance) || 0,
+          overdueCharges: 0,
+          bounceCount: Number(ob.bounces) || 0,
+          obligation: ob.isObligation !== false ? 'Yes' : 'No',
+          bt: (ob.bt || ob.balanceTransfer) ? 'Yes' : 'No',
+          emiReflectedIn: ob.bankAccount || ob.reflectedBank || ''
+        }));
+      }
+
+      // Property Valuation
+      if (app.propertyCost || app.propertyValue || app.propertyDetails) {
+        if (!fdData.propertyValuation || fdData.propertyValuation.length === 0) {
+          fdData.propertyValuation = [{
+            label: (app.propertyType ? (app.propertyType + ' Property') : 'Primary Security Property'),
+            area: Number(app.builtUpArea || app.propertyArea || app.plotArea) || 1200,
+            rate: 0,
+            constructionArea: 0,
+            constructionRate: 0,
+            totalValue: Number(app.propertyCost || app.propertyValue || 0),
+            ltv: 75,
+            eligible: 0
+          }];
+          if (fdData.propertyValuation[0].totalValue && fdData.dealSummary.loanRequested) {
+            fdData.propertyValuation[0].eligible = fdData.dealSummary.loanRequested;
+            fdData.propertyValuation[0].ltv = Math.min(90, Math.round((fdData.dealSummary.loanRequested / fdData.propertyValuation[0].totalValue) * 100));
+          }
+        }
+      }
+
+      localStorage.setItem('sf_fd_standalone', JSON.stringify(fdData));
+      render();
+      alert(`✅ Loaded application data for ${fullName} (${app.appNo || app.id}) into Financial Datasheet!`);
+    }
+
+    // Auto-load applications when document is ready
+    window.addEventListener('DOMContentLoaded', () => {
+      loadApplicationsDropdownStandalone();
+      render();
+    });
   </script>
 </body>
 

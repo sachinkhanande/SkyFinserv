@@ -4,7 +4,7 @@
   "db_user": "root",
   "db_password": "root",
   "db_name": "skyfinserv",
-  "exportFolder": "D:\\\\SkyfinservCam",
+  "exportFolder": "G:\\Sky database",
   "sf_test_setting": "mysql_storage_verified",
   "sf_loan_subcategories": {
     "Business Loan": [

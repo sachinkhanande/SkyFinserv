@@ -582,7 +582,7 @@ app.post('/api/applications', async (req, res) => {
         other_income, rental_income, agri_income, existing_emi, monthly_obligations,
         bank_accounts_json, existing_loans_json, property_details_json, business_details_json,
         references_json, documents_checklist_json
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         appNo,
         d.status || 'Submitted',
@@ -1167,6 +1167,14 @@ function rowToDmRecord(r) {
   };
 }
 
+function mapEmploymentCategoryToDm(applicantType) {
+  if (!applicantType) return 'Salaried';
+  const val = String(applicantType).trim().toLowerCase();
+  if (val.includes('business') || val.includes('self')) return 'Business';
+  if (val.includes('salaried') || val.includes('pvt')) return 'Salaried';
+  return applicantType;
+}
+
 function appRowToDmPayload(app, tr = {}) {
   const createdDate = app.created_at ? new Date(Number(app.created_at)) : new Date();
   const monthStr = createdDate.toLocaleString('en-US', { month: 'short' }) + '-' + String(createdDate.getFullYear()).slice(-2);
@@ -1195,7 +1203,7 @@ function appRowToDmPayload(app, tr = {}) {
     connector: tr.connector || app.connector || '',
     applicant: fullName || 'Applicant',
     employer: tr.business_employer || employer,
-    category: tr.category || app.applicant_type || 'Salaried',
+    category: tr.category ? tr.category : mapEmploymentCategoryToDm(app.applicant_type || app.applicantType || 'Salaried'),
     bank: tr.bank_nbfc || primaryBank || 'TBD',
     rmName: tr.rm_name || tr.sm_name || app.rm_name || '',
     product: (() => {
@@ -1243,10 +1251,24 @@ app.post('/api/dm-records/sync', async (req, res) => {
 
     let createdCount = 0;
     for (const appRow of apps) {
-      if (appRow.app_no && existingAppIds.has(appRow.app_no)) continue;
-
       const tr = trackingByAppId.get(String(appRow.id)) || {};
       const payload = appRowToDmPayload(appRow, tr);
+
+      if (appRow.app_no && existingAppIds.has(appRow.app_no)) {
+        await pool.execute(
+          `UPDATE dm_records SET
+            entity = COALESCE(NULLIF(entity, ''), ?),
+            connector = COALESCE(NULLIF(connector, ''), ?),
+            applicant = CASE WHEN applicant = 'Applicant' OR applicant = '' THEN ? ELSE applicant END,
+            employer = COALESCE(NULLIF(employer, ''), ?),
+            category = COALESCE(NULLIF(category, ''), ?),
+            product = COALESCE(NULLIF(product, ''), ?),
+            applied_amount = COALESCE(NULLIF(applied_amount, ''), ?)
+           WHERE app_id = ?`,
+          [payload.entity, payload.connector, payload.applicant, payload.employer, payload.category, payload.product, payload.appliedAmount, appRow.app_no]
+        );
+        continue;
+      }
 
       await pool.execute(
         `INSERT INTO dm_records (
@@ -1347,7 +1369,7 @@ app.post('/api/dm-records/bulk', async (req, res) => {
   }
 });
 
-// GET /api/dm-records
+// GET /api/dm-records — Fetch all Data Manager records
 app.get('/api/dm-records', async (req, res) => {
   try {
     const [rows] = await pool.execute('SELECT * FROM dm_records ORDER BY created_at DESC');
@@ -1363,12 +1385,12 @@ app.post('/api/dm-records', async (req, res) => {
   try {
     const d = req.body;
     let existingId = null;
-    if (d.id) {
-      const [rows] = await pool.execute('SELECT id FROM dm_records WHERE id = ?', [d.id]);
+    if (d.appId) {
+      const [rows] = await pool.execute('SELECT id FROM dm_records WHERE app_id = ?', [d.appId]);
       if (rows.length > 0) existingId = rows[0].id;
     }
-    if (!existingId && d.appId) {
-      const [rows] = await pool.execute('SELECT id FROM dm_records WHERE app_id = ?', [d.appId]);
+    if (!existingId && d.id) {
+      const [rows] = await pool.execute('SELECT id FROM dm_records WHERE id = ?', [d.id]);
       if (rows.length > 0) existingId = rows[0].id;
     }
 
@@ -1453,14 +1475,82 @@ app.put('/api/dm-records/:id', async (req, res) => {
   }
 });
 
+async function cleanUpApplicationFiles(targets) {
+  try {
+    const list = Array.isArray(targets) ? targets : [targets];
+    const cleanTargets = Array.from(new Set(list.map(t => String(t || '').trim()))).filter(t => t && t.length > 0 && t !== 'undefined' && t !== 'null');
+    if (!cleanTargets.length) return;
+
+    const candidateFolders = Array.from(new Set([
+      path.join(__dirname, 'data'),
+      dbFolder,
+      process.env.DATA_EXPORT_DIR,
+      path.join(process.env.USERPROFILE || 'C:\\Users\\Moon Link', 'OneDrive', 'Desktop', 'skyfinserve001'),
+      path.join(process.env.USERPROFILE || 'C:\\Users\\Moon Link', 'Desktop', 'skyfinserve001')
+    ])).filter(f => f && typeof f === 'string' && fs.existsSync(f));
+
+    for (const folder of candidateFolders) {
+      try {
+        const files = fs.readdirSync(folder);
+        for (const f of files) {
+          const lowerF = f.toLowerCase();
+          for (const t of cleanTargets) {
+            const safeT = t.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
+            const rawT = t.toLowerCase();
+            if (
+              lowerF === `${safeT}.xlsx` ||
+              lowerF === `${rawT}.xlsx` ||
+              lowerF === `${safeT}.json` ||
+              lowerF === `${rawT}.json` ||
+              lowerF.startsWith(`skyfinserv_master_application_${safeT}`) ||
+              lowerF.startsWith(`skyfinserv_master_application_${rawT}`) ||
+              lowerF.startsWith(`skyfinserv_financial_cam_${safeT}`) ||
+              lowerF.startsWith(`skyfinserv_financial_cam_${rawT}`)
+            ) {
+              try {
+                fs.unlinkSync(path.join(folder, f));
+                console.log(`[DELETE] Successfully unlinked application file from disk: ${path.join(folder, f)}`);
+              } catch (delErr) {
+                console.warn(`[DELETE] Failed to unlink ${f}:`, delErr.message);
+              }
+            }
+          }
+        }
+      } catch (fErr) {
+        console.warn(`Error cleaning folder ${folder}:`, fErr.message);
+      }
+    }
+  } catch (cleanErr) {
+    console.warn('File cleanup warning during application deletion:', cleanErr.message);
+  }
+}
+
 // DELETE /api/dm-records/:id
 app.delete('/api/dm-records/:id', async (req, res) => {
   try {
-    await pool.execute('DELETE FROM dm_records WHERE id = ?', [req.params.id]);
+    const idParam = req.params.id;
+    let appId = null;
+    if (pool) {
+      const [existing] = await pool.execute('SELECT app_id FROM dm_records WHERE id = ? OR app_id = ?', [idParam, idParam]);
+      if (existing && existing.length > 0 && existing[0].app_id) {
+        appId = existing[0].app_id;
+      }
+      if (appId) {
+        await pool.execute('DELETE FROM dm_records WHERE id = ? OR app_id = ?', [idParam, appId]);
+        await pool.execute('DELETE FROM applications WHERE app_no = ? OR id = ?', [appId, appId]);
+        await pool.execute('DELETE FROM loan_tracking WHERE application_id = ? OR app_id = ?', [appId, appId]);
+        await cleanUpApplicationFiles([appId, idParam]);
+      } else {
+        await pool.execute('DELETE FROM dm_records WHERE id = ?', [idParam]);
+      }
+    } else {
+      memoryDmRecords = (memoryDmRecords || []).filter(r => String(r.id) !== String(idParam) && String(r.app_id || r.appId || '') !== String(idParam));
+      memoryApplications = (memoryApplications || []).filter(a => String(a.id) !== String(idParam) && String(a.app_no || a.appNo || '') !== String(idParam));
+    }
     try {
       await syncAndSaveMasterExcelFile();
     } catch (saveErr) {}
-    res.status(204).end();
+    res.status(200).json({ success: true, message: 'Record deleted' });
   } catch (e) {
     console.error('DELETE /api/dm-records/:id error:', e);
     res.status(500).json({ error: e.message });
@@ -2151,16 +2241,36 @@ function saveLocalSettingsToFile(settings) {
   }
 }
 
+function sanitizePath(p) {
+  if (!p || typeof p !== 'string') return '';
+  let clean = p.trim().replace(/^["']|["']$/g, '');
+  // Collapse duplicate backslashes if user typed or escaped them e.g. C:\\Users
+  clean = clean.replace(/\\\\+/g, '\\');
+  try {
+    return path.normalize(clean);
+  } catch {
+    return clean;
+  }
+}
+
 async function getSettingValue(key) {
   if (pool) {
     try {
       const [rows] = await pool.execute('SELECT setting_val FROM app_settings WHERE setting_key = ?', [key]);
-      if (rows.length && rows[0].setting_val) return rows[0].setting_val;
+      if (rows.length && rows[0].setting_val) {
+        let val = rows[0].setting_val;
+        if (key === 'exportFolder') return sanitizePath(val);
+        return val;
+      }
     } catch { }
   }
   const fileSettings = getLocalSettingsFromFile();
-  if (fileSettings[key]) return fileSettings[key];
-  if (key === 'exportFolder') return process.env.DATA_EXPORT_DIR || '';
+  if (fileSettings[key]) {
+    let val = fileSettings[key];
+    if (key === 'exportFolder') return sanitizePath(val);
+    return val;
+  }
+  if (key === 'exportFolder') return sanitizePath(process.env.DATA_EXPORT_DIR || '');
   return '';
 }
 
@@ -2168,7 +2278,7 @@ async function getSettingValue(key) {
 app.get('/api/settings', async (req, res) => {
   try {
     const fileSettings = getLocalSettingsFromFile();
-    const settings = { exportFolder: process.env.DATA_EXPORT_DIR || '', ...fileSettings };
+    const settings = { exportFolder: sanitizePath(process.env.DATA_EXPORT_DIR || ''), ...fileSettings };
     if (pool) {
       try {
         const [rows] = await pool.execute('SELECT setting_key, setting_val FROM app_settings');
@@ -2183,9 +2293,14 @@ app.get('/api/settings', async (req, res) => {
         });
       } catch { }
     }
+    if (settings.exportFolder) {
+      settings.exportFolder = sanitizePath(settings.exportFolder);
+    }
     res.json(settings);
   } catch (e) {
-    res.json(getLocalSettingsFromFile());
+    const s = getLocalSettingsFromFile();
+    if (s.exportFolder) s.exportFolder = sanitizePath(s.exportFolder);
+    res.json(s);
   }
 });
 
@@ -2193,6 +2308,9 @@ app.get('/api/settings', async (req, res) => {
 app.post('/api/settings', async (req, res) => {
   try {
     const body = req.body || {};
+    if (body.exportFolder) {
+      body.exportFolder = sanitizePath(body.exportFolder);
+    }
     saveLocalSettingsToFile(body);
 
     if (pool) {
@@ -2217,10 +2335,243 @@ app.post('/api/settings', async (req, res) => {
       } catch (mkdirErr) {
         console.warn('Could not create export folder:', mkdirErr.message);
       }
+
+      // Automatically sync applications and master excel directly to the new export folder
+      try {
+        await syncAndSaveMasterExcelFile();
+      } catch (syncErr) {
+        console.warn('Sync to new export folder warning:', syncErr.message);
+      }
     }
     res.json({ success: true, settings: body });
   } catch (e) {
     res.status(500).json({ error: e.message });
+  }
+});
+
+// GET /api/browse-directory — List subdirectories on the computer for in-browser directory browsing
+app.get('/api/browse-directory', async (req, res) => {
+  try {
+    let reqPath = req.query.path ? String(req.query.path).trim() : '';
+    if (reqPath) reqPath = sanitizePath(reqPath);
+    if (!reqPath || !fs.existsSync(reqPath)) {
+      const configured = await getSettingValue('exportFolder');
+      if (configured && fs.existsSync(configured)) {
+        reqPath = configured;
+      } else {
+        const oneDriveDesktop = path.join(os.homedir(), 'OneDrive', 'Desktop');
+        if (fs.existsSync(oneDriveDesktop)) {
+          reqPath = oneDriveDesktop;
+        } else {
+          reqPath = path.join(os.homedir(), 'Desktop');
+        }
+      }
+    }
+    reqPath = path.resolve(reqPath);
+    const parentPath = path.dirname(reqPath) !== reqPath ? path.dirname(reqPath) : null;
+    let dirs = [];
+    try {
+      dirs = fs.readdirSync(reqPath, { withFileTypes: true })
+        .filter(d => {
+          try {
+            return d.isDirectory() && !d.name.startsWith('.') && !d.name.startsWith('$');
+          } catch { return false; }
+        })
+        .map(d => d.name)
+        .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+    } catch (e) {
+      dirs = [];
+    }
+
+    const home = os.homedir();
+    const shortcuts = [
+      { name: 'Desktop', path: fs.existsSync(path.join(home, 'OneDrive', 'Desktop')) ? path.join(home, 'OneDrive', 'Desktop') : path.join(home, 'Desktop') },
+      { name: 'Downloads', path: path.join(home, 'Downloads') },
+      { name: 'Documents', path: fs.existsSync(path.join(home, 'OneDrive', 'Documents')) ? path.join(home, 'OneDrive', 'Documents') : path.join(home, 'Documents') },
+      ...(fs.existsSync('D:\\') ? [{ name: 'D: Drive', path: 'D:\\' }] : []),
+      ...(fs.existsSync('C:\\') ? [{ name: 'C: Drive', path: 'C:\\' }] : [])
+    ];
+
+    res.json({
+      success: true,
+      currentPath: reqPath,
+      parentPath: parentPath,
+      directories: dirs,
+      shortcuts
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/create-directory — Create a new folder on disk
+app.post('/api/create-directory', async (req, res) => {
+  try {
+    const { parentPath, folderName } = req.body || {};
+    if (!parentPath || !folderName) {
+      return res.status(400).json({ success: false, error: 'parentPath and folderName required.' });
+    }
+    const cleanName = String(folderName).trim().replace(/[^a-zA-Z0-9_\-\s]/g, '_');
+    const newDir = path.join(sanitizePath(parentPath), cleanName);
+    if (!fs.existsSync(newDir)) {
+      fs.mkdirSync(newDir, { recursive: true });
+    }
+    res.json({ success: true, folderPath: newDir });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/resolve-folder — Resolve folder name or partial path to absolute Windows path
+app.get('/api/resolve-folder', async (req, res) => {
+  try {
+    let rawName = (req.query.name || '').trim();
+    if (!rawName) return res.status(400).json({ success: false, error: 'Name required' });
+
+    if (/^[a-zA-Z]:$/.test(rawName)) rawName += '\\';
+    if (path.isAbsolute(rawName) && fs.existsSync(rawName)) {
+      return res.json({ success: true, folderPath: rawName });
+    }
+
+    const home = os.homedir();
+    const oneDriveDesktop = path.join(home, 'OneDrive', 'Desktop');
+    const normalDesktop = path.join(home, 'Desktop');
+    const desktopPath = fs.existsSync(oneDriveDesktop) ? oneDriveDesktop : normalDesktop;
+
+    if (rawName.toLowerCase() === 'desktop') {
+      return res.json({ success: true, folderPath: desktopPath });
+    }
+    if (rawName.toLowerCase() === 'downloads') {
+      return res.json({ success: true, folderPath: path.join(home, 'Downloads') });
+    }
+    if (rawName.toLowerCase() === 'documents') {
+      const docs = fs.existsSync(path.join(home, 'OneDrive', 'Documents')) ? path.join(home, 'OneDrive', 'Documents') : path.join(home, 'Documents');
+      return res.json({ success: true, folderPath: docs });
+    }
+
+    const driveLetters = 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(d => `${d}:\\`).filter(d => {
+      try { return fs.existsSync(d); } catch { return false; }
+    });
+    const searchBases = [
+      desktopPath,
+      ...driveLetters,
+      path.join(home, 'Downloads'),
+      path.join(home, 'OneDrive', 'Documents'),
+      path.join(home, 'Documents')
+    ].filter(p => {
+      try { return fs.existsSync(p); } catch { return false; }
+    });
+
+    // 1. Direct match in search bases
+    for (const base of searchBases) {
+      const candidate = path.join(base, rawName);
+      if (fs.existsSync(candidate)) {
+        return res.json({ success: true, folderPath: candidate });
+      }
+    }
+
+    // 2. Case-insensitive subfolder match in search bases
+    for (const base of searchBases) {
+      try {
+        const entries = fs.readdirSync(base, { withFileTypes: true });
+        for (const e of entries) {
+          if (e.isDirectory() && e.name.toLowerCase() === rawName.toLowerCase()) {
+            return res.json({ success: true, folderPath: path.join(base, e.name) });
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 3. Search 1 level deeper in Desktop and D:\
+    for (const base of [desktopPath, 'D:\\'].filter(p => fs.existsSync(p))) {
+      try {
+        const subs = fs.readdirSync(base, { withFileTypes: true });
+        for (const s of subs) {
+          if (s.isDirectory() && !s.name.startsWith('.') && !s.name.startsWith('$')) {
+            const deepCandidate = path.join(base, s.name, rawName);
+            if (fs.existsSync(deepCandidate)) {
+              return res.json({ success: true, folderPath: deepCandidate });
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    const defaultCandidate = path.join(searchBases[0] || home, rawName);
+    return res.json({ success: true, folderPath: defaultCandidate });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/browse-folder — Open native Windows directory picker dialog and return selected path
+app.post('/api/browse-folder', async (req, res) => {
+  const { exec } = require('child_process');
+  const psScript = `
+$ProgressPreference = 'SilentlyContinue';
+Add-Type -AssemblyName System.Windows.Forms;
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog;
+$dialog.Description = 'Select Data Export Folder for SkyFinserv';
+$dialog.ShowNewFolderButton = $true;
+$topForm = New-Object System.Windows.Forms.Form;
+$topForm.TopMost = $true;
+if ($dialog.ShowDialog($topForm) -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::Out.Write($dialog.SelectedPath);
+}
+`;
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  exec(`powershell -NoProfile -STA -EncodedCommand ${encoded}`, { timeout: 45000 }, (err, stdout, stderr) => {
+    const folderPath = sanitizePath(stdout || '');
+    if (folderPath) {
+      return res.json({ success: true, canceled: false, folderPath });
+    }
+    if (err && !err.killed) {
+      console.warn('powershell browse-folder warning:', err.message);
+    }
+    return res.json({ success: false, canceled: true });
+  });
+});
+
+// POST /api/open-folder — Open the configured export folder in Windows Explorer
+app.post('/api/open-folder', async (req, res) => {
+  const { exec } = require('child_process');
+  let folder = req.body && req.body.folderPath;
+  if (!folder) {
+    folder = await getSettingValue('exportFolder');
+  }
+  if (!folder) {
+    return res.status(400).json({ success: false, error: 'No export folder configured.' });
+  }
+  folder = sanitizePath(folder);
+  if (!fs.existsSync(folder)) {
+    try {
+      fs.mkdirSync(folder, { recursive: true });
+    } catch (e) {
+      return res.status(500).json({ success: false, error: 'Folder does not exist and could not be created: ' + e.message });
+    }
+  }
+  exec(`explorer.exe "${folder}"`, (err) => {
+    if (err) {
+      console.warn('Failed to open explorer:', err.message);
+    }
+  });
+  res.json({ success: true, folderPath: folder });
+});
+
+// POST /api/export-folder-sync — Force save/sync all applications and Master Excel directly into the configured export folder
+app.post('/api/export-folder-sync', async (req, res) => {
+  try {
+    const folder = await getSettingValue('exportFolder');
+    if (!folder) {
+      return res.status(400).json({ success: false, error: 'No export folder is configured. Please configure a folder path first.' });
+    }
+    if (!fs.existsSync(folder)) {
+      fs.mkdirSync(folder, { recursive: true });
+    }
+    await syncAndSaveMasterExcelFile();
+    res.json({ success: true, folder, message: `Successfully exported all applications and Master Excel to ${folder}` });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
   }
 });
 
@@ -2322,6 +2673,10 @@ function parseApplicationFromExcelFile(filePath) {
       appData.currContact = r['Current Contact'] || '';
       appData.permEmail = r['Permanent Email'] || '';
       appData.employerName = r['Employer / Business Name'] || '';
+      appData.businessName = r['Employer / Business Name'] || '';
+      appData.branch = r['Branch'] || r['branch'] || '';
+      appData.connector = r['Connector'] || r['connector'] || '';
+      appData.applicantType = r['Category'] || r['Applicant Category'] || 'Business / Self-Employed';
       appData.annualIncome = r['Annual Income (₹)'] ? Number(r['Annual Income (₹)']) : null;
       appData.netIncome = r['Net Income (₹)'] ? Number(r['Net Income (₹)']) : null;
     }
@@ -2340,6 +2695,7 @@ function parseApplicationFromExcelFile(filePath) {
       if (k === 'Status' && !appData.status) appData.status = v;
       if (k === 'Branch') appData.branch = v;
       if (k === 'Relationship Manager (RM)') appData.rmName = v;
+      if (k.includes('Connector')) appData.connector = v;
       if (k === 'Applicant Category') appData.applicantType = v;
       if (k === 'Applicant Role') appData.applicantRole = v;
       if (k === 'Loan Product(s) Requested' && (!appData.loanProducts || !appData.loanProducts.length)) {
@@ -2436,6 +2792,136 @@ app.post('/api/import-application-excel', async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
+
+// Auto-sync applications from disk/exportFolder into MySQL database
+async function autoSyncDiskApplicationsToDb() {
+  if (!pool) return;
+  try {
+    const searchDirs = [
+      path.join(__dirname, 'data'),
+      await getSettingValue('exportFolder'),
+      path.join(os.homedir(), 'Desktop', 'skyfinserve001'),
+      path.join(os.homedir(), 'OneDrive', 'Desktop', 'skyfinserve001')
+    ].filter(d => d && typeof d === 'string' && fs.existsSync(d));
+
+    for (const dir of searchDirs) {
+      try {
+        const files = fs.readdirSync(dir);
+        for (const f of files) {
+          const fullPath = path.join(dir, f);
+          if (f.includes('All_Applications') && f.endsWith('.xlsx')) {
+            try {
+              const wb = XLSX.readFile(fullPath);
+              if (wb.Sheets['MIS Flat Record']) {
+                const rows = XLSX.utils.sheet_to_json(wb.Sheets['MIS Flat Record']);
+                for (const r of rows) {
+                  const appNo = r['Application #'] || r['appNo'];
+                  if (!appNo) continue;
+                  const [existing] = await pool.execute('SELECT id FROM applications WHERE app_no = ?', [appNo]);
+                  if (existing.length === 0) {
+                    await pool.execute(
+                      `INSERT INTO applications (
+                        app_no, status, created_at, applicant_role, applicant_type, loan_products,
+                        first_name, middle_name, last_name, curr_address, curr_city, curr_state, curr_pincode,
+                        branch, connector, rm_name, loan_purpose, requested_amount, tenure_months
+                      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                      [
+                        appNo, r['Status'] || 'Submitted', Date.now(),
+                        r['Applicant Role'] || 'Borrower', r['Category'] || 'Business / Self-Employed',
+                        JSON.stringify([r['Loan Product(s) Requested'] || 'Business Loan']),
+                        r['First Name'] || '', r['Middle Name'] || '', r['Last Name'] || '',
+                        r['Current Address'] || '', r['Current City'] || '', r['Current State'] || '', r['Current Pincode'] || '',
+                        r['Branch'] || 'Amravati', r['Connector'] || '', r['RM Name'] || '', r['Purpose'] || '',
+                        r['Requested Amount (₹)'] ? Number(r['Requested Amount (₹)']) : null,
+                        r['Tenure (Months)'] ? Number(r['Tenure (Months)']) : null
+                      ]
+                    );
+                    console.log(`[DISK-SYNC] Imported ${appNo} from ${f} into MySQL.`);
+                  }
+                }
+              }
+            } catch (err) {
+              console.warn('[DISK-SYNC] Master excel import notice:', f, err.message);
+            }
+          }
+          if (f.endsWith('.xlsx') && !f.includes('All_Applications') && !f.includes('Optimized_BT')) {
+            try {
+              const appData = parseApplicationFromExcelFile(fullPath);
+              if (appData && appData.appNo) {
+                const [existing] = await pool.execute('SELECT id FROM applications WHERE app_no = ?', [appData.appNo]);
+                if (existing.length === 0) {
+                  await pool.execute(
+                    `INSERT INTO applications (
+                      app_no, status, created_at, applicant_role, applicant_type, loan_products,
+                      first_name, middle_name, last_name, curr_address, curr_city, curr_state, curr_pincode,
+                      branch, connector, rm_name, loan_purpose, requested_amount, tenure_months,
+                      bank_accounts_json, existing_loans_json
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                    [
+                      appData.appNo, appData.status || 'Submitted', Date.now(),
+                      appData.applicantRole || 'Borrower', appData.applicantType || 'Salaried',
+                      JSON.stringify(appData.loanProducts || ['Loan']),
+                      appData.firstName || '', appData.middleName || '', appData.lastName || '',
+                      appData.currAddress || '', appData.currCity || '', appData.currState || '', appData.currPincode || '',
+                      appData.branch || '', appData.connector || '', appData.rmName || '', appData.loanPurpose || '',
+                      appData.requestedAmount || null, appData.tenureMonths || null,
+                      JSON.stringify(appData.bankAccounts || []), JSON.stringify(appData.existingLoans || [])
+                    ]
+                  );
+                  console.log(`[DISK-SYNC] Auto-imported application ${appData.appNo} into MySQL.`);
+                  try {
+                    const [apps] = await pool.execute('SELECT * FROM applications WHERE app_no = ?', [appData.appNo]);
+                    if (apps.length > 0) {
+                      const payload = appRowToDmPayload(apps[0], {});
+                      const [existingDm] = await pool.execute('SELECT id FROM dm_records WHERE app_id = ?', [appData.appNo]);
+                      if (existingDm.length === 0) {
+                        await pool.execute(
+                          `INSERT INTO dm_records (
+                            month, entity, connector, applicant, employer, category,
+                            bank, rm_name, product, program, credit_program, login_date,
+                            applied_amount, decision_date, decision, sanction_amount,
+                            disb_date, disb_amount, li, gi, pf, roi, emi, tenure,
+                            pdc_amount, pdc_date, queries, app_id, noi_date, remark
+                          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                          [
+                            payload.month, payload.entity, payload.connector, payload.applicant, payload.employer, payload.category,
+                            payload.bank, payload.rmName, payload.product, payload.program, payload.creditProgram, payload.loginDate,
+                            payload.appliedAmount, payload.decisionDate, payload.decision, payload.sanctionAmount,
+                            payload.disbDate, payload.disbAmount, payload.li, payload.gi, payload.pf, payload.roi, payload.emi, payload.tenure,
+                            payload.pdcAmount, payload.pdcDate, payload.queries, payload.appId, payload.noiDate, payload.remark
+                          ].map(v => (v !== undefined && v !== null) ? v : null)
+                        );
+                      } else {
+                        await pool.execute(
+                          `UPDATE dm_records SET
+                            entity = COALESCE(NULLIF(entity, ''), ?),
+                            connector = COALESCE(NULLIF(connector, ''), ?),
+                            applicant = CASE WHEN applicant = 'Applicant' OR applicant = '' THEN ? ELSE applicant END,
+                            employer = COALESCE(NULLIF(employer, ''), ?),
+                            category = COALESCE(NULLIF(category, ''), ?)
+                           WHERE app_id = ?`,
+                          [payload.entity, payload.connector, payload.applicant, payload.employer, payload.category, appData.appNo]
+                        );
+                      }
+                    }
+                  } catch (dmSyncErr) {
+                    console.warn('[DISK-SYNC] dm_records sync warning:', dmSyncErr.message);
+                  }
+                }
+              }
+            } catch (pErr) {
+              console.warn('[DISK-SYNC] Error parsing excel:', f, pErr.message);
+            }
+          }
+        }
+      } catch (dirErr) {
+        console.warn('[DISK-SYNC] Directory read error:', dir, dirErr.message);
+      }
+    }
+  } catch (err) {
+    console.warn('[DISK-SYNC] Overall warning:', err.message);
+  }
+}
 
 // GET /api/sync-folder-applications — scan export folder & data/ directory for any restored applications
 app.get('/api/sync-folder-applications', async (req, res) => {
@@ -2833,18 +3319,26 @@ async function syncAndSaveMasterExcelFile(appRecord = null) {
       dmRecords = memoryDmRecords;
     }
 
-    // 3. GENERATE SEPARATE EXCEL FILE FOR EACH APPLICATION
+    // 3. GENERATE SEPARATE EXCEL WORKBOOK FOR EACH APPLICATION
     const validAppFiles = new Set(['skyfinserv_all_applications.xlsx', 'skyfinserv_optimized_bt_worksheet.xlsx']);
     for (const a of (applications || [])) {
       const safeAppNo = (a.appNo || a.app_no || 'APP_' + Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_');
       if (!safeAppNo) continue;
 
       // Build & Save dedicated separate Excel workbook
-      const appWb = buildApplicationWorkbook(a, dmRecords);
-      const appExcelFile = path.join(folder, `${safeAppNo}.xlsx`);
-      XLSX.writeFile(appWb, appExcelFile);
-      validAppFiles.add(`${safeAppNo}.xlsx`.toLowerCase());
-      console.log(`[EXCEL] Generated separate application Excel: ${appExcelFile}`);
+      try {
+        const appWb = buildApplicationWorkbook(a, dmRecords);
+        const appExcelFile = path.join(folder, `${safeAppNo}.xlsx`);
+        XLSX.writeFile(appWb, appExcelFile);
+        validAppFiles.add(`${safeAppNo}.xlsx`.toLowerCase());
+        console.log(`[EXCEL] Generated separate application Excel: ${appExcelFile}`);
+      } catch (indivErr) {
+        if (indivErr.code === 'EBUSY') {
+          console.warn(`[EXCEL] Application file ${safeAppNo}.xlsx is currently open in Excel; skipping.`);
+        } else {
+          console.warn(`[EXCEL] Could not save ${safeAppNo}.xlsx:`, indivErr.message);
+        }
+      }
     }
 
     // 4. Generate & Save Consolidated Master Excel file (with auto-fitted column widths!)
@@ -2971,7 +3465,8 @@ async function syncAndSaveMasterExcelFile(appRecord = null) {
       }
     }
 
-    // 5. Clean up redundant application JSON files and old legacy pattern files
+
+    // 5. Clean up redundant application files and old legacy pattern files
     try {
       const existingFiles = fs.readdirSync(folder);
       for (const f of existingFiles) {
@@ -3004,8 +3499,7 @@ async function autoArchiveApplicationToFolder(appRecord) {
 
 async function autoArchiveDatasheetToFolder(datasheet, applicationId) {
   try {
-    const settings = await getSettings();
-    const folder = settings.exportFolder;
+    const folder = await getSettingValue('exportFolder');
     if (!folder) return;
     if (!fs.existsSync(folder)) {
       await fs.promises.mkdir(folder, { recursive: true });
@@ -3184,6 +3678,7 @@ function getLocalIpAddress() {
 async function startServer(targetPort = PORT) {
   await setupDatabase();
   try {
+    await autoSyncDiskApplicationsToDb();
     await syncAndSaveMasterExcelFile();
   } catch (syncErr) {
     console.warn('[BOOT] Initial Excel sync warning:', syncErr.message);

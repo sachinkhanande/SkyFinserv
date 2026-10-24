@@ -2920,7 +2920,7 @@
       background: #fff;
       border: 1.5px solid var(--line);
       border-radius: 8px;
-      padding: 8px 12px 8px 34px;
+      padding: 8px 32px 8px 34px;
       outline: none;
       width: 100%;
       transition: border-color .15s;
@@ -2929,6 +2929,27 @@
     .dm-search:focus {
       border-color: #3b82f6;
       box-shadow: 0 0 0 3px rgba(59, 130, 246, .1);
+    }
+
+    .dm-search-clear {
+      position: absolute;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      background: none;
+      border: none;
+      color: #94a3b8;
+      font-size: 14px;
+      cursor: pointer;
+      padding: 2px 6px;
+      line-height: 1;
+      border-radius: 4px;
+      display: none;
+    }
+
+    .dm-search-clear:hover {
+      color: #334155;
+      background: #f1f5f9;
     }
 
     .dm-select-filter {
@@ -3369,17 +3390,27 @@
     .dm-actions {
       display: flex;
       gap: 4px;
+      align-items: center;
     }
 
     .dm-edit-btn,
+    .dm-remove-btn,
+    .dm-restore-btn,
+    .dm-perm-delete-btn,
     .dm-delete-btn {
       padding: 4px 8px;
       border-radius: 5px;
-      font-size: 12px;
+      font-size: 11.5px;
+      font-weight: 600;
       cursor: pointer;
       border: 1px solid var(--line);
       background: var(--paper);
       transition: all .15s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      white-space: nowrap;
     }
 
     .dm-edit-btn:hover {
@@ -3388,10 +3419,58 @@
       border-color: #3b82f6;
     }
 
+    .dm-remove-btn {
+      color: #64748b;
+      background: #f8fafc;
+      border-color: #cbd5e1;
+    }
+
+    .dm-remove-btn:hover {
+      background: #fee2e2;
+      color: #dc2626;
+      border-color: #fca5a5;
+    }
+
+    .dm-restore-btn {
+      color: #047857;
+      background: #ecfdf5;
+      border-color: #a7f3d0;
+    }
+
+    .dm-restore-btn:hover {
+      background: #059669;
+      color: #fff;
+      border-color: #059669;
+    }
+
+    .dm-perm-delete-btn,
+    .dm-delete-btn {
+      color: #dc2626;
+      background: #fff5f5;
+      border-color: #fecaca;
+    }
+
+    .dm-perm-delete-btn:hover,
     .dm-delete-btn:hover {
       background: #ef4444;
       color: #fff;
       border-color: #ef4444;
+    }
+
+    .dm-row-select-cell {
+      width: 38px;
+      min-width: 38px;
+      max-width: 38px;
+      text-align: center;
+      padding: 6px 4px !important;
+    }
+
+    .dm-row-cb {
+      cursor: pointer;
+      width: 15px;
+      height: 15px;
+      accent-color: var(--navy);
+      vertical-align: middle;
     }
 
     .dm-empty {
@@ -3634,15 +3713,10 @@
 
     .fd-section1-split-grid {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) 350px;
+      grid-template-columns: minmax(0, 1fr);
       gap: 16px;
       align-items: start;
       margin: 14px 0 24px;
-    }
-    @media (max-width: 1200px) {
-      .fd-section1-split-grid {
-        grid-template-columns: 1fr;
-      }
     }
 
     .fd-matrix-container {
@@ -4733,7 +4807,30 @@
       };
     }
 
-    function render() { try { document.getElementById('root').innerHTML = renderRoot(); attachHandlers(); } catch (e) { console.error(e); alert("Render Error: " + e.message + "\n" + e.stack); } }
+    function render() {
+      try {
+        const activeEl = document.activeElement;
+        const activeId = activeEl ? activeEl.id : null;
+        const selStart = (activeEl && typeof activeEl.selectionStart === 'number') ? activeEl.selectionStart : null;
+        const selEnd = (activeEl && typeof activeEl.selectionEnd === 'number') ? activeEl.selectionEnd : null;
+
+        document.getElementById('root').innerHTML = renderRoot();
+        attachHandlers();
+
+        if (activeId) {
+          const restoredEl = document.getElementById(activeId);
+          if (restoredEl && typeof restoredEl.focus === 'function') {
+            restoredEl.focus();
+            if (selStart !== null && typeof restoredEl.setSelectionRange === 'function') {
+              try { restoredEl.setSelectionRange(selStart, selEnd); } catch (_) { }
+            }
+          }
+        }
+      } catch (e) {
+        console.error(e);
+        alert("Render Error: " + e.message + "\n" + e.stack);
+      }
+    }
     /* Debounced render – updates DOM only after user stops typing for 600ms */
     let _debouncedRenderTimer = null;
     function debouncedRender() {
@@ -4762,9 +4859,9 @@
     function renderPortalDashboard() {
       const user = state.admin || { displayName: 'User', username: 'user', role: 'StandardUser' };
       const isUser = user.role === 'StandardUser';
-      const apps = state.applications || [];
+      const apps = getAllKnownApplications();
       const dmRecords = state.dmData || getLocalDmData() || [];
-      const pendingAppsCount = apps.filter(a => a.status === 'Pending' || a.status === 'In Review').length;
+      const pendingAppsCount = apps.filter(a => a.status === 'Pending' || a.status === 'In Review' || a.status === 'Submitted').length;
       const recentApps = apps.slice(0, 5);
 
       const todayStr = new Date().toLocaleDateString('en-IN', {
@@ -5018,7 +5115,7 @@
       <!-- ── MASTER APPLICATION CRUD & SEARCH CONTROL BAR (COMPACT) ── -->
       ${(() => {
           const q = (state.masterSearchQuery || '').trim();
-          const allApps = state.applications || [];
+          const allApps = getAllKnownApplications();
           const isEditing = Boolean(state.editingAppId);
           const currentAppNo = (state.form && state.form.appNo) || state.editingAppId || '';
 
@@ -5635,13 +5732,19 @@
     function renderSearchResultsHtml(query) {
       const q = (query || '').trim().toLowerCase();
       if (!q) return '';
-      const allApps = state.applications || [];
+      const allApps = getAllKnownApplications();
+      const qNum = parseInt(q, 10);
       const displayApps = allApps.filter(a => {
-        const appNoMatch = (a.appNo || '').toLowerCase().includes(q);
+        const appNoStr = String(a.appNo || a.app_no || a.id || '').toLowerCase();
+        const appNoNum = parseInt(appNoStr.replace(/[^0-9]/g, ''), 10);
+        const appNoMatch = appNoStr.includes(q) || (!isNaN(qNum) && !isNaN(appNoNum) && qNum === appNoNum);
         const nameMatch = `${a.firstName || ''} ${a.middleName || ''} ${a.lastName || ''}`.toLowerCase().includes(q);
-        const bizMatch = (a.businessName || '').toLowerCase().includes(q);
-        const mobileMatch = (a.currContact || a.empContact || '').includes(q);
-        return appNoMatch || nameMatch || bizMatch || mobileMatch;
+        const bizMatch = String(a.businessName || a.companyName || a.employerName || '').toLowerCase().includes(q);
+        const mobileMatch = String(a.currContact || a.empContact || a.mobileNo || '').includes(q);
+        const connectorMatch = String(a.connector || '').toLowerCase().includes(q);
+        const branchMatch = String(a.branch || '').toLowerCase().includes(q);
+        const typeMatch = String(a.applicantType || a.category || '').toLowerCase().includes(q);
+        return appNoMatch || nameMatch || bizMatch || mobileMatch || connectorMatch || branchMatch || typeMatch;
       });
 
       if (displayApps.length === 0) {
@@ -5661,24 +5764,26 @@
           </div>
           <div style="max-height:240px;overflow-y:auto;border:1px solid #cbd5e1;border-radius:6px;background:#fff;box-shadow:0 3px 6px rgba(0,0,0,0.06);">
             ${displayApps.map(a => {
-        const name = `${a.firstName || ''} ${a.middleName || ''} ${a.lastName || ''}`.trim() || a.businessName || 'Applicant';
-        const isCurrent = String(state.editingAppId) === String(a.id) || (state.form && state.form.appNo && state.form.appNo === a.appNo);
+        const appKey = a.appNo || a.app_no || a.id;
+        const name = `${a.firstName || ''} ${a.middleName || ''} ${a.lastName || ''}`.trim() || a.businessName || a.applicantName || 'Applicant';
+        const isCurrent = String(state.editingAppId) === String(a.id) || (state.form && state.form.appNo && (state.form.appNo === a.appNo || state.form.appNo === a.app_no));
         return `
-                <div onclick="loadApplicationIntoForm('${a.id}')" style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;border-bottom:1px solid #f1f5f9;cursor:pointer;background:${isCurrent ? '#eff6ff' : '#fff'};transition:background 0.15s ease;" onmouseover="this.style.background='${isCurrent ? '#dbeafe' : '#f8fafc'}'" onmouseout="this.style.background='${isCurrent ? '#eff6ff' : '#fff'}'">
+                <div onclick="loadApplicationIntoForm('${escapeHtml(String(appKey))}')" style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;border-bottom:1px solid #f1f5f9;cursor:pointer;background:${isCurrent ? '#eff6ff' : '#fff'};transition:background 0.15s ease;" onmouseover="this.style.background='${isCurrent ? '#dbeafe' : '#f8fafc'}'" onmouseout="this.style.background='${isCurrent ? '#eff6ff' : '#fff'}'">
                   <div style="flex:1;min-width:0;padding-right:10px;">
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                      <strong style="font-size:12.5px;color:var(--navy);">${escapeHtml(a.appNo || 'SKF-APP')}</strong>
+                      <strong style="font-size:12.5px;color:var(--navy);">${escapeHtml(a.appNo || a.app_no || 'APP')}</strong>
                       <span style="font-size:11.5px;font-weight:600;color:var(--slate);">— ${escapeHtml(name)}</span>
                       <span class="status-pill status-${statusClass(a.status || 'Submitted')}" style="font-size:9.5px;padding:1px 6px;">${a.status || 'Submitted'}</span>
+                      ${a.applicantType ? `<span style="font-size:10px;background:#f1f5f9;color:#475569;padding:1px 6px;border-radius:4px;font-weight:600;">${escapeHtml(a.applicantType)}</span>` : ''}
                       ${isCurrent ? '<span style="font-size:10px;background:#dbeafe;color:#1e40af;padding:1px 6px;border-radius:4px;font-weight:700;">Currently in Form</span>' : ''}
                     </div>
                     <div style="font-size:10.5px;color:var(--slate-dim);margin-top:2px;">
-                      ${escapeHtml(a.assignedProduct || (a.loanProducts ? a.loanProducts.join(', ') : 'Loan'))} | ₹${Number(a.requestedAmount || 0).toLocaleString('en-IN')} | ${escapeHtml(a.branch || 'Main')}
+                      ${escapeHtml(a.assignedProduct || (a.loanProducts ? a.loanProducts.join(', ') : 'Loan'))} ${a.requestedAmount ? '| ₹' + Number(a.requestedAmount).toLocaleString('en-IN') : ''} ${a.branch ? '| Branch: ' + escapeHtml(a.branch) : ''} ${a.connector ? '| Connector: ' + escapeHtml(a.connector) : ''}
                     </div>
                   </div>
                   <div style="display:flex;gap:6px;align-items:center;" onclick="event.stopPropagation();">
-                    <button type="button" class="btn ${isCurrent ? 'btn-amber' : 'btn-primary'} btn-sm" style="font-size:11px;padding:4px 11px;font-weight:700;" onclick="loadApplicationIntoForm('${a.id}')">${isCurrent ? '✓ Reload' : '📂 Load & Edit'}</button>
-                    <button type="button" class="btn btn-danger btn-sm" style="font-size:11px;padding:4px 8px;" onclick="deleteApplicationById('${a.id}')" title="Delete application">🗑️</button>
+                    <button type="button" class="btn ${isCurrent ? 'btn-amber' : 'btn-primary'} btn-sm" style="font-size:11px;padding:4px 11px;font-weight:700;" onclick="loadApplicationIntoForm('${escapeHtml(String(appKey))}')">${isCurrent ? '✓ Reload' : '📂 Load & Edit'}</button>
+                    <button type="button" class="btn btn-danger btn-sm" style="font-size:11px;padding:4px 8px;" onclick="deleteApplicationById('${escapeHtml(String(a.id || appKey))}')" title="Delete application">🗑️</button>
                   </div>
                 </div>
               `;
@@ -5715,16 +5820,22 @@
     function loadFirstMatchingApp() {
       const q = (state.masterSearchQuery || '').trim().toLowerCase();
       if (!q) return;
-      const allApps = state.applications || [];
+      const allApps = getAllKnownApplications();
+      const qNum = parseInt(q, 10);
       const match = allApps.find(a => {
-        const appNoMatch = (a.appNo || '').toLowerCase().includes(q);
+        const appNoStr = String(a.appNo || a.app_no || a.id || '').toLowerCase();
+        const appNoNum = parseInt(appNoStr.replace(/[^0-9]/g, ''), 10);
+        const appNoMatch = appNoStr.includes(q) || (!isNaN(qNum) && !isNaN(appNoNum) && qNum === appNoNum);
         const nameMatch = `${a.firstName || ''} ${a.middleName || ''} ${a.lastName || ''}`.toLowerCase().includes(q);
-        const bizMatch = (a.businessName || '').toLowerCase().includes(q);
-        const mobileMatch = (a.currContact || a.empContact || '').includes(q);
-        return appNoMatch || nameMatch || bizMatch || mobileMatch;
+        const bizMatch = String(a.businessName || a.companyName || a.employerName || '').toLowerCase().includes(q);
+        const mobileMatch = String(a.currContact || a.empContact || a.mobileNo || '').includes(q);
+        const connectorMatch = String(a.connector || '').toLowerCase().includes(q);
+        const branchMatch = String(a.branch || '').toLowerCase().includes(q);
+        const typeMatch = String(a.applicantType || a.category || '').toLowerCase().includes(q);
+        return appNoMatch || nameMatch || bizMatch || mobileMatch || connectorMatch || branchMatch || typeMatch;
       });
       if (match) {
-        loadApplicationIntoForm(match.id);
+        loadApplicationIntoForm(match.appNo || match.id);
       } else {
         if (typeof showToast === 'function') showToast('No matching application found for "' + q + '"', 'error');
       }
@@ -5755,12 +5866,14 @@
     window.createNewApplicationForm = createNewApplicationForm;
 
     function loadApplicationIntoForm(id) {
-      const app = state.applications.find(a => String(a.id) === String(id));
+      const allApps = getAllKnownApplications();
+      const q = String(id).toLowerCase().trim();
+      const app = allApps.find(a => String(a.id).toLowerCase() === q || (a.appNo && String(a.appNo).toLowerCase() === q) || (a.app_no && String(a.app_no).toLowerCase() === q));
       if (!app) {
-        if (typeof showToast === 'function') showToast('Application not found', 'error');
+        if (typeof showToast === 'function') showToast('Application not found: ' + id, 'error');
         return;
       }
-      state.editingAppId = app.id;
+      state.editingAppId = app.id || app.appNo;
       const cloned = JSON.parse(JSON.stringify(app));
       if (!cloned.coborrowers && cloned.coborrower) cloned.coborrowers = Array.isArray(cloned.coborrower) ? cloned.coborrower : [cloned.coborrower];
       if (!cloned.bankAccounts || !cloned.bankAccounts.length) cloned.bankAccounts = [{ bankName: '', accountType: 'Savings', accountNumber: '', ifsc: '', branch: '', openingYear: '' }];
@@ -5978,14 +6091,32 @@
         }
 
         const mappedDm = appToDmPayload(saved || record);
-        const dmIdx = state.dmData.findIndex(r => r.appId === record.appNo);
+        if (!state.dmData) state.dmData = [];
+        const dmIdx = state.dmData.findIndex(r => String(r.appId || '').toLowerCase() === String(record.appNo).toLowerCase());
         if (dmIdx !== -1) {
           state.dmData[dmIdx] = { ...state.dmData[dmIdx], ...mappedDm };
+          try { if (state.dmData[dmIdx].id) updateDmRecord(state.dmData[dmIdx].id, mappedDm).catch(() => { }); } catch (_) { }
         } else {
           state.dmData.unshift(mappedDm);
+          try { createDmRecord(mappedDm).catch(() => { }); } catch (_) { }
         }
         setLocalDmData(state.dmData);
         setLocalApplications(state.applications);
+
+        // Pre-link saved application to Financial Datasheet (CAM)
+        if (state.fdData) {
+          state.fdData.selectedAppId = record.appNo || (saved && saved.appNo);
+          try { fdFetchApplicationData(); } catch (_) { }
+        }
+
+        // Archive application to export folder on any drive immediately
+        try {
+          fetch('/api/archive-application', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(saved || record)
+          }).catch(() => { });
+        } catch (_) { }
 
       } catch (e) {
         showToast('Save failed: ' + (e.message || 'Error'), 'error');
@@ -6537,12 +6668,13 @@
 
     /* ---------------- ADMIN DASHBOARD ---------------- */
     function renderDashboard() {
+      const allApps = getAllKnownApplications();
       const apps = filteredApps();
       const counts = {
-        total: state.applications.length,
-        pending: state.applications.filter(a => a.status === 'Pending Approval' || a.status === 'Submitted').length,
-        approved: state.applications.filter(a => a.status === 'Approved').length,
-        rejected: state.applications.filter(a => a.status === 'Rejected').length,
+        total: allApps.length,
+        pending: allApps.filter(a => a.status === 'Pending Approval' || a.status === 'Submitted' || a.status === 'In Review').length,
+        approved: allApps.filter(a => a.status === 'Approved').length,
+        rejected: allApps.filter(a => a.status === 'Rejected').length,
       };
       return `
   <div class="admin-shell">
@@ -6626,17 +6758,20 @@
         <div style="font-size:13.5px;color:var(--slate);margin-bottom:20px;">Configure where application data is saved as Excel files. When a folder is set, every submitted or updated application is automatically archived as an Excel workbook in that folder.</div>
 
         <div style="background:var(--white);border:1.5px solid var(--line);border-radius:var(--radius);padding:22px 24px;margin-bottom:20px;">
-          <div style="font-size:14px;font-weight:700;color:var(--navy);margin-bottom:14px;display:flex;align-items:center;gap:8px;">📂 Data Export Folder</div>
-          <div style="margin-bottom:12px;">
+          <div style="font-size:14px;font-weight:700;color:var(--navy);margin-bottom:14px;display:flex;align-items:center;gap:8px;">📂 Data & Database Saving Folder</div>
+          
+          <div style="margin-bottom:14px;">
             <label style="font-size:12px;font-weight:700;color:var(--slate);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;display:block;">Folder Path</label>
             <div style="display:flex;gap:8px;">
-              <input id="settings-export-folder" type="text" style="flex:1;padding:10px 13px;border:1.5px solid var(--line-strong);border-radius:var(--radius);font-size:14px;font-family:var(--font-mono);color:var(--ink);background:var(--white);" value="${state.exportFolder || ''}" placeholder="e.g. C:\\Users\\Moon Link\\OneDrive\\Desktop\\skyfinserve001"/>
+              <input id="settings-export-folder" type="text" style="flex:1;padding:10px 13px;border:1.5px solid var(--line-strong);border-radius:var(--radius);font-size:14px;font-family:var(--font-mono);color:var(--ink);background:var(--white);" value="${state.exportFolder ? state.exportFolder.replace(/\\\\+/g, '\\') : ''}" placeholder="e.g. C:\\Users\\Moon Link\\OneDrive\\Desktop\\skyfinserve001"/>
               <button class="btn btn-ghost" id="btn-browse-export-folder" type="button" style="white-space:nowrap;padding:10px 16px;font-weight:600;display:flex;align-items:center;gap:6px;">📁 Browse...</button>
+              <input type="file" id="native-folder-picker" webkitdirectory directory style="display:none;"/>
             </div>
           </div>
-          <div style="display:flex;align-items:center;gap:12px;">
-            <button class="btn btn-amber" id="btn-save-export-folder" style="padding:10px 24px;font-weight:700;">💾 Save Folder Path</button>
-            <span style="font-size:12.5px;color:${state.exportFolder ? 'var(--teal)' : 'var(--rose)'};font-weight:600;">${state.exportFolder ? '✅ Configured — ' + state.exportFolder : '⚠️ Not configured — applications will only save to database'}</span>
+
+          <div style="display:flex;align-items:center;gap:12px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line);">
+            <button class="btn btn-amber" id="btn-save-export-folder" style="padding:10px 24px;font-weight:700;">💾 Save Folder</button>
+            <span style="font-size:12.5px;color:${state.exportFolder ? 'var(--teal)' : 'var(--rose)'};font-weight:600;">${state.exportFolder ? '✅ Configured — ' + state.exportFolder.replace(/\\\\+/g, '\\') : '⚠️ Not configured'}</span>
           </div>
         </div>
 
@@ -6646,7 +6781,6 @@
             <li>Enter the <strong>full folder path</strong> on this computer where you want data saved</li>
             <li>On every application submit or update, an <strong>Excel (.xlsx)</strong> file is auto-created</li>
             <li>A <strong>consolidated master list</strong> Excel is also maintained in the folder</li>
-            <li>Individual JSON backups are saved alongside the Excel files</li>
             <li>The folder will be created automatically if it doesn't exist</li>
           </ul>
         </div>
@@ -6893,6 +7027,16 @@
         XLSX.utils.book_append_sheet(wb, wsCb, 'Co-Borrowers');
       }
 
+      // Also save directly into configured export folder on disk
+      try {
+        const b64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
+        fetch('/api/save-export-file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fileName: `${safeAppNo}.xlsx`, data: b64, isBase64: true })
+        }).catch(() => { });
+      } catch (_) { }
+
       XLSX.writeFile(wb, `${safeAppNo}.xlsx`);
       showToast(`Exported separate Excel file for ${a.appNo} (${safeAppNo}.xlsx)`, 'success');
     }
@@ -6956,18 +7100,37 @@
       XLSX.utils.book_append_sheet(workbook, worksheet, 'Applications');
 
       const stamp = new Date().toISOString().slice(0, 10);
-      XLSX.writeFile(workbook, `SkyFinserv_All_Applications_${stamp}.xlsx`);
+      const masterName = `SkyFinserv_All_Applications_${stamp}.xlsx`;
+
+      // Also save directly into configured export folder on disk
+      try {
+        const b64 = XLSX.write(workbook, { bookType: 'xlsx', type: 'base64' });
+        fetch('/api/save-export-file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fileName: masterName, data: b64, isBase64: true })
+        }).catch(() => { });
+        fetch('/api/save-export-file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fileName: 'SkyFinserv_All_Applications.xlsx', data: b64, isBase64: true })
+        }).catch(() => { });
+      } catch (_) { }
+
+      XLSX.writeFile(workbook, masterName);
       showToast(`Exported ${apps.length} application(s) to Master Excel.`, 'success');
     }
 
     function filteredApps() {
-      return state.applications.filter(a => {
+      const allApps = getAllKnownApplications();
+      return allApps.filter(a => {
         const matchesStatus = state.statusFilter === 'All' || a.status === state.statusFilter;
         const matchesProduct = state.productFilter === 'All' || (a.loanProducts || []).includes(state.productFilter);
-        const q = state.search.trim().toLowerCase();
-        const matchesSearch = !q || `${a.firstName} ${a.lastName} ${a.appNo}`.toLowerCase().includes(q);
+        const q = (state.search || '').trim().toLowerCase();
+        const searchTarget = `${a.firstName || ''} ${a.lastName || ''} ${a.businessName || ''} ${a.appNo || a.id || ''} ${a.panNumber || ''} ${a.currContact || ''}`.toLowerCase();
+        const matchesSearch = !q || searchTarget.includes(q);
         return matchesStatus && matchesProduct && matchesSearch;
-      }).sort((x, y) => y.createdAt - x.createdAt);
+      }).sort((x, y) => (Number(y.createdAt) || 0) - (Number(x.createdAt) || 0));
     }
 
     /* ---------------- MODAL (view / edit) ---------------- */
@@ -7358,6 +7521,86 @@
       } catch (e) { sfIdb.set('sf_applications_local', data); }
     }
 
+    function getAllKnownApplications() {
+      const map = new Map();
+
+      // 1. state.applications (from API or memory)
+      if (Array.isArray(state.applications)) {
+        state.applications.forEach(a => {
+          if (!a) return;
+          const key = String(a.appNo || a.id || '').trim();
+          if (key) {
+            map.set(key.toLowerCase(), { ...a, appNo: a.appNo || a.id });
+          }
+        });
+      }
+
+      // 2. getLocalApplications() (from localStorage / IndexedDB)
+      const local = getLocalApplications();
+      if (Array.isArray(local)) {
+        local.forEach(a => {
+          if (!a) return;
+          const key = String(a.appNo || a.id || '').trim();
+          if (key) {
+            if (!map.has(key.toLowerCase())) {
+              map.set(key.toLowerCase(), { ...a, appNo: a.appNo || a.id });
+            } else {
+              const existing = map.get(key.toLowerCase());
+              map.set(key.toLowerCase(), { ...a, ...existing });
+            }
+          }
+        });
+      }
+
+      // 3. state.form (active Apply Loan form)
+      if (state.form && state.form.appNo) {
+        const key = String(state.form.appNo).trim();
+        if (key) {
+          const formApp = {
+            ...state.form,
+            id: state.editingAppId || state.form.appNo,
+            appNo: state.form.appNo,
+            status: state.form.status || 'Submitted'
+          };
+          if (!map.has(key.toLowerCase())) {
+            map.set(key.toLowerCase(), formApp);
+          } else {
+            map.set(key.toLowerCase(), { ...map.get(key.toLowerCase()), ...formApp });
+          }
+        }
+      }
+
+      // 4. state.dmData (Data Manager records that have an appId)
+      if (Array.isArray(state.dmData)) {
+        state.dmData.forEach(d => {
+          if (!d) return;
+          const key = String(d.appId || d.app_id || '').trim();
+          if (key && !map.has(key.toLowerCase())) {
+            map.set(key.toLowerCase(), {
+              id: d.id || key,
+              appNo: key,
+              firstName: d.applicant || '',
+              applicantType: d.category || 'Salaried',
+              requestedAmount: d.appliedAmount || d.sanctionAmount || '',
+              tenureMonths: d.tenure || '',
+              status: d.decision || 'Submitted',
+              branch: d.entity || 'SkyFinserv',
+              connector: d.connector || '',
+              rmName: d.rmName || '',
+              employerName: d.employer || '',
+              businessName: d.employer || '',
+              createdAt: d.createdAt || Date.now()
+            });
+          }
+        });
+      }
+
+      const result = Array.from(map.values());
+      result.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+      return result;
+    }
+    window.getAllKnownApplications = getAllKnownApplications;
+
     /* Client-Side Excel Application Importer */
     async function importApplicationFromExcel(file) {
       if (!file) return;
@@ -7491,47 +7734,76 @@
     }
 
     async function loadApplications() {
+      let apiApps = [];
       try {
-        state.applications = await apiRequest('/applications');
-        if (Array.isArray(state.applications)) setLocalApplications(state.applications);
+        apiApps = await apiRequest('/applications');
       } catch (e) {
         console.warn('API loadApplications failed, using local storage / IndexedDB fallback:', e.message);
-        let local = getLocalApplications();
-        if (!local || !local.length) {
+      }
+
+      try {
+        const folderRes = await apiRequest('/sync-folder-applications');
+        if (folderRes && folderRes.success && Array.isArray(folderRes.applications)) {
+          if (!Array.isArray(apiApps)) apiApps = [];
+          folderRes.applications.forEach(fa => {
+            const fKey = String(fa.appNo || fa.id);
+            if (!apiApps.some(a => String(a.appNo || a.id) === fKey)) {
+              apiApps.push(fa);
+            }
+          });
+        }
+      } catch (_) { }
+
+      let local = getLocalApplications() || [];
+      if (!local.length) {
+        try {
           const idbData = await sfIdb.get('sf_applications_local');
           if (Array.isArray(idbData) && idbData.length) local = idbData;
-        }
-        state.applications = local || [];
+        } catch (_) { }
       }
-      // Filter out demo template applications (Padiya, Skyfinserv001)
-      state.applications = (state.applications || []).filter(a =>
-        a.appNo !== 'SKF-PADIA-8801' &&
-        a.appNo !== 'Skyfinserv001' &&
-        (!a.businessName || !a.businessName.toLowerCase().includes('padiya'))
-      );
+
+      // Merge API applications and local applications non-destructively
+      const combined = [...(Array.isArray(apiApps) ? apiApps : [])];
+      const seenAppNos = new Set(combined.map(a => String(a.appNo || a.id)).filter(Boolean));
+      for (const loc of local) {
+        const idKey = String(loc.appNo || loc.id);
+        if (idKey && !seenAppNos.has(idKey)) {
+          combined.push(loc);
+          seenAppNos.add(idKey);
+        }
+      }
+
+      state.applications = combined;
       setLocalApplications(state.applications);
     }
 
     async function loadDmRecords() {
+      let apiRecords = [];
+      let apiLoaded = false;
       try {
-        const data = await apiRequest('/dm-records');
-        state.dmData = Array.isArray(data) ? data : [];
-        setLocalDmData(state.dmData);
+        apiRecords = await apiRequest('/dm-records');
+        if (Array.isArray(apiRecords)) {
+          apiLoaded = true;
+        }
       } catch (e) {
         console.warn('API loadDmRecords failed, using local storage / IndexedDB fallback:', e.message);
-        let local = getLocalDmData();
-        if (!local || !local.length) {
+      }
+
+      if (apiLoaded) {
+        state.dmData = apiRecords;
+        setLocalDmData(state.dmData);
+        return;
+      }
+
+      let local = getLocalDmData() || [];
+      if (!local.length) {
+        try {
           const idbData = await sfIdb.get('sf_dm_records_local');
           if (Array.isArray(idbData) && idbData.length) local = idbData;
-        }
-        state.dmData = local || [];
+        } catch (_) { }
       }
-      // Filter out demo template DM records
-      state.dmData = (state.dmData || []).filter(d =>
-        d.appId !== 'Skyfinserv001' &&
-        (!d.applicant || !d.applicant.toLowerCase().includes('padiya'))
-      );
-      setLocalDmData(state.dmData);
+
+      state.dmData = local;
     }
 
     // Create a new application on the server with local storage fallback; returns the saved record
@@ -7585,6 +7857,15 @@
       }
     }
 
+    function mapEmploymentCategoryToDm(val) {
+      if (!val) return 'Salaried';
+      const s = String(val).trim().toLowerCase();
+      if (s.includes('business') || s.includes('self')) return 'Business';
+      if (s.includes('salaried') || s.includes('pvt')) return 'Salaried';
+      return val;
+    }
+    window.mapEmploymentCategoryToDm = mapEmploymentCategoryToDm;
+
     function appToDmPayload(app) {
       const createdDate = app.createdAt ? new Date(Number(app.createdAt)) : new Date();
       const monthStr = createdDate.toLocaleString('en-US', { month: 'short' }) + '-' + String(createdDate.getFullYear()).slice(-2);
@@ -7600,15 +7881,17 @@
       else if (app.status === 'Rejected') decision = 'REJECTED';
 
       const tr = app.tracking || {};
+      const rawCat = tr.category || app.applicantType || app.applicant_type || 'Salaried';
+      const dmCategory = tr.category ? tr.category : mapEmploymentCategoryToDm(rawCat);
 
       return {
         id: Date.now() + Math.floor(Math.random() * 1000),
         month: tr.month || monthStr,
         entity: tr.entity || app.branch || 'SkyFinserv',
         connector: tr.connector || app.connector || '',
-        applicant: fullName || 'Applicant',
+        applicant: fullName || app.applicant || app.businessName || app.employerName || 'Applicant',
         employer: tr.businessEmployer || employer,
-        category: tr.category || app.applicantType || 'Salaried',
+        category: dmCategory,
         bank: tr.bankNbfc || bank,
         rmName: tr.smName || app.rmName || '',
         product: tr.product || app.assignedProduct || (app.loanProducts && app.loanProducts[0]) || '',
@@ -7630,7 +7913,7 @@
         pdcAmount: tr.ddRtgsAmount || '',
         pdcDate: tr.ddRtgsDate || '',
         queries: tr.deviation || '',
-        appId: app.appNo || '',
+        appId: app.appNo || app.app_no || app.id || '',
         noiDate: tr.noi || '',
         remark: tr.remark || '',
       };
@@ -7663,6 +7946,61 @@
       }
     }
 
+    function dmEnsureApplicationsSynced() {
+      if (!Array.isArray(state.dmData)) state.dmData = [];
+      const existingAppIds = new Set(
+        state.dmData.map(d => String(d.appId || d.app_id || '').trim().toLowerCase()).filter(Boolean)
+      );
+
+      // Collect applications from state.applications and local storage
+      const appSources = [...(state.applications || []), ...getLocalApplications()];
+
+      let count = 0;
+      for (const app of appSources) {
+        const appNo = String(app.appNo || app.app_no || app.id || '').trim();
+        if (!appNo) continue;
+
+        if (!existingAppIds.has(appNo.toLowerCase())) {
+          const payload = appToDmPayload(app);
+          payload.category = mapEmploymentCategoryToDm(app.applicantType || app.applicant_type || payload.category);
+          state.dmData.unshift(payload);
+          existingAppIds.add(appNo.toLowerCase());
+          count++;
+
+          // Asynchronously persist to backend if possible
+          try {
+            createDmRecord(payload).catch(() => { });
+          } catch (_) { }
+        }
+      }
+
+      if (count > 0) {
+        setLocalDmData(state.dmData);
+      }
+      return count;
+    }
+    window.dmEnsureApplicationsSynced = dmEnsureApplicationsSynced;
+
+    async function dmFetchAllFromApplyLoan() {
+      try {
+        showToast('Syncing applications with Data Manager & master Excel...', 'info');
+        await loadApplications();
+        const count = dmEnsureApplicationsSynced();
+        try {
+          await syncDmRecordsApi();
+        } catch (_) { }
+        await loadDmRecords();
+        render();
+        showToast(`Successfully synced applications from Apply Loan & updated master Excel!`, 'success');
+        addAuditLog('DM_SYNC', `Synced applications to Data Manager and updated master Excel file`);
+      } catch (err) {
+        console.error('Sync applications error:', err);
+        showToast('Could not sync applications: ' + err.message, 'error');
+      }
+    }
+    window.dmFetchAllFromApplyLoan = dmFetchAllFromApplyLoan;
+    window.syncPortalApplications = dmFetchAllFromApplyLoan;
+
     async function createDmRecord(payload) {
       try {
         const saved = await apiRequest('/dm-records', { method: 'POST', body: JSON.stringify(payload) });
@@ -7692,12 +8030,16 @@
 
     async function deleteDmRecord(id) {
       try {
-        await apiRequest(`/dm-records/${id}`, { method: 'DELETE' });
+        await apiRequest(`/dm-records/${encodeURIComponent(id)}`, { method: 'DELETE' });
       } catch (e) {
         console.warn('API deleteDmRecord failed, deleting locally:', e.message);
-        const local = getLocalDmData();
-        setLocalDmData(local.filter(r => r.id !== id));
       }
+      const local = getLocalDmData();
+      const updatedLocal = local.filter(r => String(r.id) !== String(id) && String(r.appId) !== String(id));
+      setLocalDmData(updatedLocal);
+      try {
+        await sfIdb.set('sf_dm_records_local', updatedLocal);
+      } catch (_) { }
     }
 
     async function ensureSeedAdmin() {
@@ -7742,12 +8084,34 @@
           if (isUser && target.startsWith('admin')) {
             state.view = 'portal-dashboard';
           } else {
-            if (target === 'portal-dashboard') { state.view = 'portal-dashboard'; }
-            else if (target === 'public') { state.view = 'public'; }
-            else if (target === 'datamanager') { state.view = 'datamanager'; }
-            else if (target === 'financial-datasheet') { state.view = 'financial-datasheet'; }
-            else if (target === 'admin') { state.view = 'admin-dashboard'; state.loginError = ''; }
-            else { state.view = state.admin ? 'portal-dashboard' : 'admin-login'; state.loginError = ''; }
+            if (target === 'portal-dashboard') {
+              state.view = 'portal-dashboard';
+              loadApplications().then(() => render());
+            } else if (target === 'public') {
+              state.view = 'public';
+            } else if (target === 'datamanager') {
+              state.view = 'datamanager';
+              loadApplications().then(() => loadDmRecords()).then(() => render());
+            } else if (target === 'financial-datasheet') {
+              state.view = 'financial-datasheet';
+              loadApplications().then(() => loadFdDatasheet()).then(() => {
+                const all = getAllKnownApplications();
+                if (!state.fdData.selectedAppId && all.length > 0) {
+                  state.fdData.selectedAppId = all[0].appNo || all[0].id;
+                }
+                if (state.fdData.selectedAppId) {
+                  try { fdFetchApplicationData(state.fdData.selectedAppId); } catch (_) { }
+                }
+                render();
+              });
+            } else if (target === 'admin') {
+              state.view = 'admin-dashboard';
+              state.loginError = '';
+              loadApplications().then(() => render());
+            } else {
+              state.view = state.admin ? 'portal-dashboard' : 'admin-login';
+              state.loginError = '';
+            }
           }
           render();
         };
@@ -7761,6 +8125,10 @@
       });
 
       document.querySelectorAll('[data-f]').forEach(el => {
+        if (el.classList.contains('spf-amount-input')) {
+          el.oninput = el.onchange = () => formatCurrencyInput(el, el.dataset.f);
+          return;
+        }
         el.oninput = el.onchange = () => {
           state.form[el.dataset.f] = el.value;
           if (el.dataset.f === 'dob') {
@@ -8232,10 +8600,15 @@
 
       document.querySelectorAll('[data-action="view"]').forEach(el => {
         el.onclick = () => {
-          const app = state.applications.find(a => String(a.id) === String(el.dataset.id));
+          const allApps = getAllKnownApplications();
+          const qId = String(el.dataset.id).toLowerCase().trim();
+          const app = allApps.find(a => String(a.id).toLowerCase() === qId || (a.appNo && String(a.appNo).toLowerCase() === qId) || (a.app_no && String(a.app_no).toLowerCase() === qId));
           if (!app) return;
           state.detailApp = app;
           state.trackingDraft = { ...(app.tracking || {}) };
+          if (!state.trackingDraft.category) {
+            state.trackingDraft.category = mapEmploymentCategoryToDm(app.applicantType || app.applicant_type);
+          }
           addAuditLog('VIEW_APPLICATION', `Opened ${app.appNo} — ${app.firstName} ${app.lastName}`);
           state.view = 'admin-detail';
           render();
@@ -8274,15 +8647,27 @@
       };
 
       const exportSeparateBtn = document.querySelector('[data-action="export-separate-excel"]');
-      if (exportSeparateBtn) exportSeparateBtn.onclick = () => {
+      if (exportSeparateBtn) exportSeparateBtn.onclick = async () => {
         const apps = filteredApps();
         addAuditLog('EXPORT_SEPARATE_EXCEL', `Exported ${apps.length} separate Excel files`);
+        if (state.exportFolder) {
+          try {
+            await fetch('/api/export-folder-sync', { method: 'POST' });
+            showToast(`Synchronized ${apps.length} Excel application files to folder: ${state.exportFolder}`, 'success');
+          } catch (_) { }
+        }
         exportAllSeparateApplicationExcel(apps);
       };
 
       const exportExcelBtn = document.querySelector('[data-action="export-excel"]');
-      if (exportExcelBtn) exportExcelBtn.onclick = () => {
+      if (exportExcelBtn) exportExcelBtn.onclick = async () => {
         addAuditLog('EXPORT_EXCEL', `Exported ${filteredApps().length} applications`);
+        if (state.exportFolder) {
+          try {
+            await fetch('/api/export-folder-sync', { method: 'POST' });
+            showToast(`Synchronized Master Excel to folder: ${state.exportFolder}`, 'success');
+          } catch (_) { }
+        }
         exportApplicationsToExcel(filteredApps());
       };
 
@@ -8346,64 +8731,154 @@
         };
       });
 
-      // Settings browse folder button
+      // Helper function to save and sync export folder to backend
+      const saveAndSyncExportFolder = async (folderPath) => {
+        if (!folderPath || !folderPath.trim()) return false;
+        try {
+          const res = await fetch('/api/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ exportFolder: folderPath.trim() })
+          });
+          if (res.ok) {
+            const data = await res.json();
+            state.exportFolder = (data.settings && data.settings.exportFolder) || folderPath.trim();
+            showToast('✅ Saved saving folder: ' + state.exportFolder, 'success');
+            render();
+            return true;
+          }
+        } catch (e) {
+          console.error(e);
+        }
+        showToast('Folder path updated: ' + folderPath, 'info');
+        return false;
+      };
+
+      // Native folder picker change handler (fallback)
+      const nativeFolderPicker = document.getElementById('native-folder-picker');
+      if (nativeFolderPicker) {
+        nativeFolderPicker.onchange = async () => {
+          const inp = document.getElementById('settings-export-folder');
+          const files = nativeFolderPicker.files;
+          let folderName = '';
+          if (files && files.length > 0) {
+            const firstRel = files[0].webkitRelativePath || '';
+            folderName = firstRel ? firstRel.split('/')[0] : '';
+          }
+          if (folderName) {
+            try {
+              const res = await fetch('/api/resolve-folder?name=' + encodeURIComponent(folderName));
+              const d = await res.json();
+              const finalPath = (d && d.success && d.folderPath) ? d.folderPath : folderName;
+              if (inp) inp.value = finalPath;
+              await saveAndSyncExportFolder(finalPath);
+            } catch (err) {
+              console.warn('Resolve folder error:', err);
+            }
+          }
+        };
+      }
+
+      // Browse folder button
       const btnBrowseFolder = document.getElementById('btn-browse-export-folder');
       if (btnBrowseFolder) {
         btnBrowseFolder.onclick = async () => {
           const inp = document.getElementById('settings-export-folder');
+          const currentVal = (inp ? inp.value : state.exportFolder || '').trim();
+
+          // 1. If Electron is available, use native dialog
           if (window.electronAPI && typeof window.electronAPI.selectDirectory === 'function') {
             try {
-              const res = await window.electronAPI.selectDirectory(inp ? inp.value : '');
+              const res = await window.electronAPI.selectDirectory(currentVal);
               if (res && !res.canceled && res.folderPath) {
                 if (inp) inp.value = res.folderPath;
+                await saveAndSyncExportFolder(res.folderPath);
+                return;
               }
+              if (res && res.canceled) return;
             } catch (err) {
-              console.warn('Folder select error:', err);
+              console.warn('Electron directory picker error:', err);
             }
-          } else if (window.showDirectoryPicker) {
+          }
+
+          // 2. Open Native Windows Folder Browser Dialog directly on the system
+          try {
+            showToast('Opening Windows folder browser…', 'info');
+            const res = await fetch('/api/browse-folder', { method: 'POST' });
+            if (res.ok) {
+              const data = await res.json();
+              if (data && data.success && !data.canceled && data.folderPath) {
+                if (inp) inp.value = data.folderPath;
+                await saveAndSyncExportFolder(data.folderPath);
+                return;
+              }
+              if (data && data.canceled) return;
+            }
+          } catch (e) {
+            console.warn('/api/browse-folder error:', e);
+          }
+
+          // 3. Standard browser File System Access API (window.showDirectoryPicker)
+          if (window.showDirectoryPicker) {
             try {
               const dirHandle = await window.showDirectoryPicker();
               if (dirHandle && dirHandle.name) {
-                showToast(`Selected "${dirHandle.name}". If full path needed, please type or paste it.`, 'info');
+                let resolved = '';
+                try {
+                  const res = await fetch('/api/resolve-folder?name=' + encodeURIComponent(dirHandle.name));
+                  const d = await res.json();
+                  if (d && d.success && d.folderPath) {
+                    resolved = d.folderPath;
+                  }
+                } catch (e) { }
+
+                const finalPath = resolved || dirHandle.name;
+                if (inp) {
+                  inp.value = finalPath;
+                }
+                await saveAndSyncExportFolder(finalPath);
+                return;
               }
-            } catch (err) { }
-          } else {
-            showToast('Please type or paste your folder path directly.', 'info');
+            } catch (err) {
+              if (err && err.name === 'AbortError') return; // User cancelled
+              console.warn('showDirectoryPicker error:', err);
+            }
+          }
+
+          // 3. Fallback to hidden directory input
+          const picker = document.getElementById('native-folder-picker');
+          if (picker) {
+            picker.click();
           }
         };
       }
 
       // Settings save button
       const btnSaveFolder = document.getElementById('btn-save-export-folder');
+      const inpFolder = document.getElementById('settings-export-folder');
+      if (inpFolder && btnSaveFolder) {
+        inpFolder.onkeydown = (e) => {
+          if (e.key === 'Enter') btnSaveFolder.click();
+        };
+      }
       if (btnSaveFolder) {
         btnSaveFolder.onclick = async () => {
           const inp = document.getElementById('settings-export-folder');
           const folderPath = (inp ? inp.value : '').trim();
           if (!folderPath) {
-            showToast('Please enter a valid folder path.', 'error');
+            showToast('Please enter or select a valid folder path.', 'error');
             return;
           }
-          try {
-            const res = await fetch('/api/settings', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ exportFolder: folderPath })
-            });
-            if (res.ok) {
-              state.exportFolder = folderPath;
-              showToast('Export folder saved successfully! All applications will now auto-save to: ' + folderPath, 'success');
-              render();
-            } else {
-              showToast('Failed to save folder setting.', 'error');
-            }
-          } catch (e) {
-            showToast('Error saving settings: ' + e.message, 'error');
-          }
+          await saveAndSyncExportFolder(folderPath);
         };
       }
 
       // Single-page form inputs
       document.querySelectorAll('.spf-input[data-f]').forEach(el => {
+        if (el.classList.contains('spf-amount-input')) {
+          el.oninput = el.onchange = () => formatCurrencyInput(el, el.dataset.f);
+          return;
+        }
         el.oninput = el.onchange = () => {
           state.form[el.dataset.f] = el.value;
           if (state.form.sameAsCurrent) {
@@ -8436,7 +8911,16 @@
       // Data Manager modal inputs & selects
       document.querySelectorAll('.dm-input[data-dmf], .dm-select[data-dmf]').forEach(el => {
         el.oninput = () => { state.dmForm[el.dataset.dmf] = el.value; };
-        el.onchange = () => { state.dmForm[el.dataset.dmf] = el.value; };
+        el.onchange = () => {
+          state.dmForm[el.dataset.dmf] = el.value;
+          if (el.dataset.dmf === 'appId' && el.value && el.value.trim()) {
+            const query = el.value.trim().toLowerCase();
+            const matchedApp = (state.applications || []).find(a => (a.appNo && a.appNo.toLowerCase() === query) || String(a.id) === query);
+            if (matchedApp) {
+              dmLoadFromApplication(matchedApp.appNo || matchedApp.id);
+            }
+          }
+        };
       });
 
       document.querySelectorAll('[data-action="back-to-list"]').forEach(el => {
@@ -8462,6 +8946,20 @@
             const idx = state.applications.findIndex(a => a.id === id);
             if (idx > -1) state.applications[idx].tracking = { ...state.trackingDraft };
             if (state.detailApp && state.detailApp.id === id) state.detailApp.tracking = { ...state.trackingDraft };
+
+            // Also keep Data Manager record in sync if existing
+            if (state.dmData && state.detailApp && state.detailApp.appNo) {
+              const dmIdx = state.dmData.findIndex(r => r.appId === state.detailApp.appNo);
+              if (dmIdx !== -1) {
+                state.dmData[dmIdx] = {
+                  ...state.dmData[dmIdx],
+                  ...state.trackingDraft,
+                  category: state.trackingDraft.category || state.dmData[dmIdx].category
+                };
+                setLocalDmData(state.dmData);
+              }
+            }
+
             addAuditLog('TRACKING_SAVED', `Tracking updated for ${state.detailApp?.appNo}`);
             showToast('Tracking data saved successfully!', 'success');
           } catch (e) {
@@ -8653,7 +9151,7 @@
       { key: 'connector', label: 'Connector', type: 'text' },
       { key: 'applicant', label: 'Applicant', type: 'text' },
       { key: 'employer', label: 'Business / Employer', type: 'text' },
-      { key: 'category', label: 'Category', type: 'select', options: ['PVT. EMP', 'Salaried', 'SELF EMP', 'PROFF', 'Business'] },
+      { key: 'category', label: 'Category', type: 'select', options: ['PVT. EMP', 'Salaried', 'SELF EMP', 'PROFF', 'Business', 'Business / Self-Employed'] },
       { key: 'bank', label: 'Bank / NBFC', type: 'text' },
       { key: 'rmName', label: 'RM Name', type: 'text' },
       { key: 'product', label: 'Product', type: 'text' },
@@ -8796,8 +9294,15 @@
           return `<td${cls} style="font-weight:700;">${escapeHtml(val || '')}</td>`;
         case 'employer':
           return `<td${cls} title="${escapeHtml(val || '')}">${escapeHtml(val || '')}</td>`;
-        case 'category':
-          return `<td${cls}>${escapeHtml(val || '')}</td>`;
+        case 'category': {
+          const raw = String(val || '').toLowerCase();
+          const isSal = raw.includes('salaried') || raw.includes('pvt');
+          const isBiz = raw.includes('business') || raw.includes('self');
+          const bg = isSal ? '#e0f2fe' : (isBiz ? '#fef3c7' : '#f1f5f9');
+          const fg = isSal ? '#0369a1' : (isBiz ? '#92400e' : '#475569');
+          const border = isSal ? '#bae6fd' : (isBiz ? '#fde68a' : '#cbd5e1');
+          return `<td${cls}><span style="background:${bg};color:${fg};border:1px solid ${border};padding:2px 8px;border-radius:12px;font-size:11px;font-weight:700;display:inline-block;">${escapeHtml(val || '—')}</span></td>`;
+        }
         case 'bank':
           return `<td${cls}><strong>${escapeHtml(val || '')}</strong></td>`;
         case 'rmName':
@@ -8860,22 +9365,589 @@
 
     function dmSave() { setLocalDmData(state.dmData); }
 
-    function dmFilteredData() {
-      let list = state.dmData || [];
-      const q = (state.dmSearch || '').toLowerCase();
-      const month = state.dmMonthFilter || 'All';
-      const decision = state.dmDecisionFilter || 'All';
-      const bank = state.dmBankFilter || 'All';
+    // ─── Temporary (view-only) removal for Data Manager ──────────────────────
+    // Records are NOT deleted from the database. They are only hidden from the
+    // Data Manager table and can be restored any time via "Show Removed".
+    const DM_HIDDEN_KEY = 'sf_dm_hidden_keys';
+    function getDmHiddenKeys() {
+      try { return JSON.parse(localStorage.getItem(DM_HIDDEN_KEY) || '[]') || []; } catch (_) { return []; }
+    }
+    function setDmHiddenKeys(keys) {
+      try { localStorage.setItem(DM_HIDDEN_KEY, JSON.stringify([...new Set(keys)])); } catch (_) { }
+    }
+    function dmRecordKeys(r) {
+      const keys = [];
+      if (r && r.id !== undefined && r.id !== null && r.id !== '') keys.push('id:' + String(r.id));
+      const appId = r ? String(r.appId || r.app_id || '').trim() : '';
+      if (appId) keys.push('app:' + appId.toLowerCase());
+      return keys;
+    }
+    function isDmHidden(r, hiddenSet) {
+      const set = hiddenSet || new Set(getDmHiddenKeys());
+      return dmRecordKeys(r).some(k => set.has(k));
+    }
+    function dmHiddenCount() {
+      const set = new Set(getDmHiddenKeys());
+      return (state.dmData || []).filter(r => isDmHidden(r, set)).length;
+    }
+    function dmToggleShowHidden() {
+      state.dmShowHidden = !state.dmShowHidden;
+      state.dmPage = 1;
+      render();
+    }
+    window.dmToggleShowHidden = dmToggleShowHidden;
 
-      if (month !== 'All') list = list.filter(r => (r.month || '').toLowerCase() === month.toLowerCase());
-      if (decision !== 'All') list = list.filter(r => (r.decision || '').toLowerCase() === decision.toLowerCase());
-      if (bank !== 'All') list = list.filter(r => (r.bank || '').toLowerCase().includes(bank.toLowerCase()));
+    function dmRestore(id) {
+      const rec = (state.dmData || []).find(r => String(r.id) === String(id) || (r.appId && String(r.appId) === String(id)));
+      const removeKeys = new Set(rec ? dmRecordKeys(rec) : ['id:' + String(id)]);
+      setDmHiddenKeys(getDmHiddenKeys().filter(k => !removeKeys.has(k)));
+      const applicantName = rec ? (rec.applicant || rec.businessName || rec.appId || id) : id;
+      addAuditLog('DM_RESTORE', `Restored record for ${applicantName} (ID: ${id}) to Data Manager view`);
+      showToast(`Record "${applicantName}" restored to active list.`, 'success');
+      if (state.dmShowHidden && dmHiddenCount() === 0) state.dmShowHidden = false;
+      render();
+    }
+    window.dmRestore = dmRestore;
+
+    function dmRestoreAll() {
+      const hiddenKeys = getDmHiddenKeys();
+      if (!hiddenKeys.length) return;
+      if (!confirm(`Restore all ${hiddenKeys.length} removed records back to the active Data Manager list?`)) return;
+      setDmHiddenKeys([]);
+      addAuditLog('DM_RESTORE_ALL', `Restored all removed records to Data Manager`);
+      showToast('All records restored to active list.', 'success');
+      state.dmShowHidden = false;
+      render();
+    }
+    window.dmRestoreAll = dmRestoreAll;
+
+    async function dmRemoveFromList(id) {
+      // User requested: "do not delete data only remove from list"
+      // Record stays safely in the database and can be viewed/restored or deleted from "Show Removed"
+      const rec = (state.dmData || []).find(r => String(r.id) === String(id) || (r.appId && String(r.appId) === String(id)));
+      const applicantName = rec ? (rec.applicant || rec.businessName || rec.appId || id) : id;
+      if (!confirm(`Remove "${applicantName}" from the list?\n\n• The data is NOT deleted from the database.\n• You can view, restore, or permanently delete it anytime from the "Show Removed" folder.`)) return;
+      try {
+        const keys = rec ? dmRecordKeys(rec) : ['id:' + String(id)];
+        setDmHiddenKeys([...getDmHiddenKeys(), ...keys]);
+        if (state.dmSelectedIds) {
+          state.dmSelectedIds = state.dmSelectedIds.filter(x => String(x) !== String(id));
+        }
+        addAuditLog('DM_REMOVE_FROM_LIST', `Removed record for ${applicantName} (ID: ${id}) from active list (kept in database)`);
+        showToast(`"${applicantName}" removed from list (saved in database). View it in "Show Removed".`, 'success');
+      } catch (e) {
+        showToast('Could not remove record from view.', 'error');
+      }
+      render();
+    }
+    window.dmRemoveFromList = dmRemoveFromList;
+    window.dmDelete = dmRemoveFromList;
+
+    async function dmPermanentDelete(id) {
+      // User requested: "keep delete button also for delete data. if i want to delete data i am delete it from show remove folder."
+      const rec = (state.dmData || []).find(r => String(r.id) === String(id) || (r.appId && String(r.appId) === String(id)));
+      const applicantName = rec ? (rec.applicant || rec.businessName || rec.appId || id) : id;
+      const appId = rec ? (rec.appId || rec.app_id || '') : '';
+
+      if (!confirm(`⚠️ PERMANENT DELETE WARNING:\n\nAre you sure you want to permanently delete "${applicantName}" from the database?\n\n• This will permanently delete the record, its loan application, and master Excel entry.\n• This action CANNOT be undone.`)) {
+        return;
+      }
+
+      try {
+        const removeKeys = new Set(rec ? dmRecordKeys(rec) : ['id:' + String(id)]);
+        setDmHiddenKeys(getDmHiddenKeys().filter(k => !removeKeys.has(k)));
+
+        await deleteDmRecord(id);
+        if (appId) {
+          try { await deleteApplicationApi(id, appId); } catch (_) { }
+        }
+
+        state.dmData = (state.dmData || []).filter(r => String(r.id) !== String(id) && (!appId || String(r.appId) !== String(appId)));
+        setLocalDmData(state.dmData);
+
+        if (appId) {
+          state.applications = (state.applications || []).filter(a => String(a.id) !== String(id) && String(a.appNo) !== String(appId));
+          setLocalApplications(state.applications);
+        }
+
+        if (state.dmSelectedIds) {
+          state.dmSelectedIds = state.dmSelectedIds.filter(x => String(x) !== String(id));
+        }
+
+        addAuditLog('DM_PERMANENT_DELETE', `Permanently deleted record for ${applicantName} (ID: ${id}) from database`);
+        showToast(`Record "${applicantName}" permanently deleted from database.`, 'success');
+
+        if (state.dmShowHidden && dmHiddenCount() === 0) {
+          state.dmShowHidden = false;
+        }
+      } catch (err) {
+        console.error('dmPermanentDelete error:', err);
+        showToast('Could not delete record: ' + err.message, 'error');
+      }
+      render();
+    }
+    window.dmPermanentDelete = dmPermanentDelete;
+
+    async function dmPermanentDeleteAll() {
+      const hiddenSet = new Set(getDmHiddenKeys());
+      const removedRecs = (state.dmData || []).filter(r => isDmHidden(r, hiddenSet));
+      if (!removedRecs.length) {
+        showToast('No removed records to delete.', 'info');
+        return;
+      }
+      if (!confirm(`⚠️ PERMANENT DELETE ALL:\n\nAre you sure you want to permanently delete ALL ${removedRecs.length} removed records from the database and master Excel?\n\nThis CANNOT be undone.`)) {
+        return;
+      }
+
+      showToast(`Deleting ${removedRecs.length} record(s) permanently...`, 'info');
+      for (const r of removedRecs) {
+        try {
+          await deleteDmRecord(r.id);
+          if (r.appId) await deleteApplicationApi(r.id, r.appId);
+        } catch (_) { }
+      }
+      const removedIds = new Set(removedRecs.map(r => String(r.id)));
+      const removedAppIds = new Set(removedRecs.map(r => String(r.appId || '')).filter(Boolean));
+      state.dmData = (state.dmData || []).filter(r => !removedIds.has(String(r.id)) && (!r.appId || !removedAppIds.has(String(r.appId))));
+      state.applications = (state.applications || []).filter(a => !removedIds.has(String(a.id)) && !removedAppIds.has(String(a.appNo || '')));
+      setLocalDmData(state.dmData);
+      setLocalApplications(state.applications);
+      setDmHiddenKeys([]);
+      addAuditLog('DM_PERM_DELETE_ALL', `Permanently deleted ${removedRecs.length} removed records from database`);
+      showToast(`Permanently deleted ${removedRecs.length} record(s) from database.`, 'success');
+      state.dmShowHidden = false;
+      render();
+    }
+    window.dmPermanentDeleteAll = dmPermanentDeleteAll;
+
+    function dmToggleSelectRow(id, checked) {
+      if (!Array.isArray(state.dmSelectedIds)) state.dmSelectedIds = [];
+      const idStr = String(id);
+      if (checked) {
+        if (!state.dmSelectedIds.includes(idStr)) state.dmSelectedIds.push(idStr);
+      } else {
+        state.dmSelectedIds = state.dmSelectedIds.filter(x => x !== idStr);
+      }
+      dmUpdateTableViewOnly();
+    }
+    window.dmToggleSelectRow = dmToggleSelectRow;
+
+    function dmToggleSelectAll(checked) {
+      const filtered = dmFilteredData();
+      const pageSize = state.dmPageSize || 25;
+      const startIndex = ((state.dmPage || 1) - 1) * pageSize;
+      const paginatedRecords = filtered.slice(startIndex, startIndex + pageSize);
+      if (!Array.isArray(state.dmSelectedIds)) state.dmSelectedIds = [];
+
+      if (checked) {
+        paginatedRecords.forEach(r => {
+          const idStr = String(r.id);
+          if (!state.dmSelectedIds.includes(idStr)) state.dmSelectedIds.push(idStr);
+        });
+      } else {
+        const pageIdSet = new Set(paginatedRecords.map(r => String(r.id)));
+        state.dmSelectedIds = state.dmSelectedIds.filter(id => !pageIdSet.has(id));
+      }
+      dmUpdateTableViewOnly();
+    }
+    window.dmToggleSelectAll = dmToggleSelectAll;
+
+    function dmToggleShowOnlySelected() {
+      state.dmOnlySelected = !state.dmOnlySelected;
+      state.dmPage = 1;
+      render();
+    }
+    window.dmToggleShowOnlySelected = dmToggleShowOnlySelected;
+
+    function dmClearSelection() {
+      state.dmSelectedIds = [];
+      state.dmOnlySelected = false;
+      state.dmPage = 1;
+      render();
+    }
+    window.dmClearSelection = dmClearSelection;
+
+    function dmRemoveSelectedFromList() {
+      const selectedCount = (state.dmSelectedIds || []).length;
+      if (!selectedCount) return;
+      if (!confirm(`Remove ${selectedCount} selected record(s) from the list?\n\n• The data is NOT deleted from the database.\n• They will be moved to the "Show Removed" folder where you can restore or permanently delete them.`)) return;
+
+      const currentHidden = getDmHiddenKeys();
+      const newKeys = [];
+      state.dmSelectedIds.forEach(id => {
+        const rec = (state.dmData || []).find(r => String(r.id) === String(id) || (r.appId && String(r.appId) === String(id)));
+        if (rec) {
+          newKeys.push(...dmRecordKeys(rec));
+        } else {
+          newKeys.push('id:' + String(id));
+        }
+      });
+      setDmHiddenKeys([...currentHidden, ...newKeys]);
+      addAuditLog('DM_REMOVE_SELECTED', `Removed ${selectedCount} selected records from active list`);
+      showToast(`${selectedCount} record(s) removed from list. They are safely kept in "Show Removed".`, 'success');
+      state.dmSelectedIds = [];
+      state.dmOnlySelected = false;
+      render();
+    }
+    window.dmRemoveSelectedFromList = dmRemoveSelectedFromList;
+
+    function dmRestoreSelected() {
+      const selectedCount = (state.dmSelectedIds || []).length;
+      if (!selectedCount) return;
+      const removeKeys = new Set();
+      state.dmSelectedIds.forEach(id => {
+        const rec = (state.dmData || []).find(r => String(r.id) === String(id) || (r.appId && String(r.appId) === String(id)));
+        if (rec) dmRecordKeys(rec).forEach(k => removeKeys.add(k));
+        else removeKeys.add('id:' + String(id));
+      });
+      setDmHiddenKeys(getDmHiddenKeys().filter(k => !removeKeys.has(k)));
+      addAuditLog('DM_RESTORE_SELECTED', `Restored ${selectedCount} selected records to active list`);
+      showToast(`${selectedCount} record(s) restored to active list.`, 'success');
+      state.dmSelectedIds = [];
+      if (state.dmShowHidden && dmHiddenCount() === 0) state.dmShowHidden = false;
+      render();
+    }
+    window.dmRestoreSelected = dmRestoreSelected;
+
+    async function dmPermanentDeleteSelected() {
+      const selectedCount = (state.dmSelectedIds || []).length;
+      if (!selectedCount) return;
+      if (!confirm(`⚠️ PERMANENT DELETE SELECTED:\n\nAre you sure you want to permanently delete the ${selectedCount} selected records from the database?\n\nThis CANNOT be undone.`)) return;
+
+      for (const id of state.dmSelectedIds) {
+        const rec = (state.dmData || []).find(r => String(r.id) === String(id) || (r.appId && String(r.appId) === String(id)));
+        const appId = rec ? (rec.appId || rec.app_id || '') : '';
+        try {
+          await deleteDmRecord(id);
+          if (appId) await deleteApplicationApi(id, appId);
+        } catch (_) { }
+      }
+      const selSet = new Set(state.dmSelectedIds.map(String));
+      state.dmData = (state.dmData || []).filter(r => !selSet.has(String(r.id)) && (!r.appId || !selSet.has(String(r.appId))));
+      state.applications = (state.applications || []).filter(a => !selSet.has(String(a.id)) && !selSet.has(String(a.appNo || '')));
+      setLocalDmData(state.dmData);
+      setLocalApplications(state.applications);
+
+      const removeKeys = new Set();
+      state.dmSelectedIds.forEach(id => removeKeys.add('id:' + String(id)));
+      setDmHiddenKeys(getDmHiddenKeys().filter(k => !removeKeys.has(k)));
+
+      addAuditLog('DM_PERM_DELETE_SELECTED', `Permanently deleted ${selectedCount} selected records from database`);
+      showToast(`Permanently deleted ${selectedCount} record(s) from database.`, 'success');
+      state.dmSelectedIds = [];
+      if (state.dmShowHidden && dmHiddenCount() === 0) state.dmShowHidden = false;
+      render();
+    }
+    window.dmPermanentDeleteSelected = dmPermanentDeleteSelected;
+
+    function renderDmSelectionBar() {
+      const selectedCount = (state.dmSelectedIds || []).length;
+      if (!selectedCount) return '';
+      return `
+        <div style="background:#eff6ff;border:1.5px solid #bfdbfe;border-radius:8px;padding:10px 16px;margin:0 0 14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+          <div style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:#1e40af;">
+            <span>📌 ${selectedCount} record${selectedCount === 1 ? '' : 's'} selected</span>
+            ${state.dmOnlySelected ? '<span style="background:#3b82f6;color:#fff;font-size:11px;padding:2px 8px;border-radius:10px;font-weight:600;">Showing Selected Only</span>' : ''}
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            ${!state.dmShowHidden ? `
+              <button type="button" class="btn btn-sm btn-primary" onclick="dmToggleShowOnlySelected()" style="padding:5px 12px;font-size:12px;font-weight:600;">
+                ${state.dmOnlySelected ? '👁️ Show All Records' : `👁️ View Only Selected (${selectedCount})`}
+              </button>
+              <button type="button" class="btn btn-sm" onclick="dmRemoveSelectedFromList()" style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;padding:5px 12px;font-size:12px;font-weight:600;" title="Remove selected from list (data stays in database)">
+                ✕ Remove Selected from List
+              </button>
+            ` : `
+              <button type="button" class="btn btn-sm" onclick="dmRestoreSelected()" style="background:#ecfdf5;color:#047857;border:1px solid #6ee7b7;padding:5px 12px;font-size:12px;font-weight:600;">
+                ♻ Restore Selected (${selectedCount})
+              </button>
+              <button type="button" class="btn btn-sm" onclick="dmPermanentDeleteSelected()" style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;padding:5px 12px;font-size:12px;font-weight:600;">
+                🗑️ Delete Selected Permanently
+              </button>
+            `}
+            <button type="button" class="btn btn-sm btn-ghost" onclick="dmClearSelection()" style="padding:5px 10px;font-size:12px;">Clear Selection</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function dmMatchesQuery(r, q) {
+      if (!q) return true;
+      const appId = String(r.appId || r.app_id || r.appNo || r.app_no || '').toLowerCase();
+      const applicant = String(r.applicant || r.firstName || r.lastName || '').toLowerCase();
+      const employer = String(r.employer || r.businessName || r.companyName || '').toLowerCase();
+      const bankName = String(r.bank || '').toLowerCase();
+      const connector = String(r.connector || '').toLowerCase();
+      const cat = String(r.category || r.applicantType || '').toLowerCase();
+      const prod = String(r.product || r.assignedProduct || '').toLowerCase();
+      const rm = String(r.rmName || '').toLowerCase();
+      const idStr = String(r.id || '').toLowerCase();
+
+      if (appId.includes(q) || applicant.includes(q) || employer.includes(q) ||
+        bankName.includes(q) || connector.includes(q) || cat.includes(q) ||
+        prod.includes(q) || rm.includes(q) || idStr.includes(q)) {
+        return true;
+      }
+      return Object.values(r).some(v => String(v || '').toLowerCase().includes(q));
+    }
+
+    function dmFilteredData() {
+      // Ensure all applications from Apply Loan are synced into Data Manager
+      dmEnsureApplicationsSynced();
+
+      const hiddenSet = new Set(getDmHiddenKeys());
+      let allActive = (state.dmData || []).filter(r => state.dmShowHidden ? isDmHidden(r, hiddenSet) : !isDmHidden(r, hiddenSet));
+      const q = (state.dmSearch || '').toLowerCase().trim();
+      let month = state.dmMonthFilter || 'All';
+      let decision = state.dmDecisionFilter || 'All';
+      let bank = state.dmBankFilter || 'All';
+
+      let list = allActive;
 
       if (q) {
-        list = list.filter(r => Object.values(r).some(v => String(v || '').toLowerCase().includes(q)));
+        // First check if query matches with active dropdown filters
+        let filteredWithDropdowns = list;
+        if (month !== 'All') filteredWithDropdowns = filteredWithDropdowns.filter(r => (r.month || '').toLowerCase() === month.toLowerCase());
+        if (decision !== 'All') filteredWithDropdowns = filteredWithDropdowns.filter(r => (r.decision || '').toLowerCase() === decision.toLowerCase());
+        if (bank !== 'All') filteredWithDropdowns = filteredWithDropdowns.filter(r => (r.bank || '').toLowerCase().includes(bank.toLowerCase().trim()));
+
+        const matchesWithFilters = filteredWithDropdowns.filter(r => dmMatchesQuery(r, q));
+        if (matchesWithFilters.length > 0) {
+          list = matchesWithFilters;
+        } else {
+          // If no match under current dropdown filters, search ALL records across months and banks
+          const matchesAcrossAll = allActive.filter(r => dmMatchesQuery(r, q));
+          if (matchesAcrossAll.length > 0) {
+            // Auto-bypass restrictive dropdown filters so user finds their application immediately!
+            state.dmMonthFilter = 'All';
+            state.dmDecisionFilter = 'All';
+            state.dmBankFilter = 'All';
+            const mEl = document.getElementById('dm-filter-month');
+            const dEl = document.getElementById('dm-filter-decision');
+            const bEl = document.getElementById('dm-filter-bank');
+            if (mEl) mEl.value = 'All';
+            if (dEl) dEl.value = 'All';
+            if (bEl) bEl.value = 'All';
+            list = matchesAcrossAll;
+          } else {
+            list = [];
+          }
+        }
+      } else {
+        if (month !== 'All') list = list.filter(r => (r.month || '').toLowerCase() === month.toLowerCase());
+        if (decision !== 'All') list = list.filter(r => (r.decision || '').toLowerCase() === decision.toLowerCase());
+        if (bank !== 'All') list = list.filter(r => (r.bank || '').toLowerCase().includes(bank.toLowerCase().trim()));
       }
+
+      if (state.dmOnlySelected && Array.isArray(state.dmSelectedIds) && state.dmSelectedIds.length > 0) {
+        const selSet = new Set(state.dmSelectedIds.map(String));
+        list = list.filter(r => selSet.has(String(r.id)));
+      }
+
       return list;
     }
+
+    let dmSearchDebounceTimer = null;
+    function dmHandleSearchInput(val) {
+      state.dmSearch = val;
+      state.dmPage = 1;
+      dmUpdateTableViewOnly();
+
+      // If user typed a search query and no matching record found locally,
+      // dynamically fetch fresh records from backend in the background and re-render
+      clearTimeout(dmSearchDebounceTimer);
+      if (val && val.trim().length >= 1) {
+        dmSearchDebounceTimer = setTimeout(async () => {
+          const currentFiltered = dmFilteredData();
+          if (currentFiltered.length === 0) {
+            try {
+              await loadDmRecords();
+              await loadApplications();
+              dmEnsureApplicationsSynced();
+              dmUpdateTableViewOnly();
+            } catch (_) { }
+          }
+        }, 300);
+      }
+    }
+    window.dmHandleSearchInput = dmHandleSearchInput;
+
+    function dmClearSearch() {
+      state.dmSearch = '';
+      state.dmPage = 1;
+      const inp = document.getElementById('dm-search-input');
+      if (inp) {
+        inp.value = '';
+        inp.focus();
+      }
+      dmUpdateTableViewOnly();
+    }
+    window.dmClearSearch = dmClearSearch;
+
+    function dmUpdateTableViewOnly() {
+      const tbody = document.getElementById('dm-tbody');
+      if (!tbody) {
+        render();
+        return;
+      }
+
+      const fmtAmt = typeof formatAmount === 'function' ? formatAmount : (val) => {
+        if (val === null || val === undefined || val === '') return '—';
+        const cleanVal = String(val).replace(/,/g, '').trim();
+        const num = Number(cleanVal);
+        if (isNaN(num)) return String(val);
+        return '₹' + num.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+      };
+
+      const filtered = dmFilteredData();
+      const totalCount = filtered.length;
+      const totalApplied = filtered.reduce((acc, r) => acc + (Number(r.appliedAmount) || 0), 0);
+      const totalSanctioned = filtered.reduce((acc, r) => acc + (Number(r.sanctionAmount) || 0), 0);
+      const totalDisbursed = filtered.reduce((acc, r) => acc + (Number(r.disbAmount) || 0), 0);
+
+      // Update KPI cards
+      const elTot = document.getElementById('dm-kpi-total');
+      const elApp = document.getElementById('dm-kpi-applied');
+      const elSanc = document.getElementById('dm-kpi-sanctioned');
+      const elDisb = document.getElementById('dm-kpi-disbursed');
+      if (elTot) elTot.textContent = totalCount;
+      if (elApp) elApp.textContent = fmtAmt(totalApplied);
+      if (elSanc) elSanc.textContent = fmtAmt(totalSanctioned);
+      if (elDisb) elDisb.textContent = fmtAmt(totalDisbursed);
+
+      // Pagination
+      const pageSize = state.dmPageSize || 25;
+      const totalPages = Math.ceil(totalCount / pageSize) || 1;
+      state.dmPage = Math.min(Math.max(1, state.dmPage || 1), totalPages);
+      const startIndex = (state.dmPage - 1) * pageSize;
+      const paginatedRecords = filtered.slice(startIndex, startIndex + pageSize);
+
+      // Visible columns
+      const visibleKeys = getDmVisibleColumns();
+      const visibleCols = DM_COLUMNS.filter(c => visibleKeys.includes(c.key));
+      const isStandardPrefix = visibleCols.length >= 4 &&
+        visibleCols[0].key === 'month' &&
+        visibleCols[1].key === 'entity' &&
+        visibleCols[2].key === 'connector' &&
+        visibleCols[3].key === 'applicant';
+
+      // Update Table Rows
+      if (paginatedRecords.length === 0) {
+        const q = (state.dmSearch || '').toLowerCase().trim();
+        const hiddenSet = new Set(getDmHiddenKeys());
+        const removedMatches = q ? (state.dmData || []).filter(r => isDmHidden(r, hiddenSet) && dmMatchesQuery(r, q)) : [];
+
+        tbody.innerHTML = `
+          <tr>
+            <td colspan="${visibleCols.length + 2}" class="dm-empty" style="text-align:center;padding:32px 16px;">
+              <div style="font-size:15px;font-weight:700;color:var(--navy);margin-bottom:6px;">No matching records found${state.dmSearch ? ` for "${escapeHtml(state.dmSearch)}"` : ''}.</div>
+              ${removedMatches.length > 0 ? `
+                <div style="font-size:12.5px;color:#d97706;margin-bottom:12px;font-weight:600;">⚠️ Found ${removedMatches.length} matching record(s) in Removed/Hidden view.</div>
+                <button class="btn btn-ghost btn-sm" onclick="dmToggleShowHidden()" style="padding:6px 14px;font-size:12px;margin-right:8px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;">🗂️ View Removed Records</button>
+              ` : `
+                <div style="font-size:12.5px;color:var(--slate);margin-bottom:12px;">Fetch loan applications from Apply Loan to populate Data Manager immediately.</div>
+              `}
+              <button class="btn btn-primary btn-sm" onclick="dmFetchAllFromApplyLoan()" style="padding:6px 14px;font-size:12px;">📥 Sync from Apply Loan</button>
+              ${state.dmSearch ? `<button class="btn btn-ghost btn-sm" onclick="dmClearSearch()" style="padding:6px 12px;font-size:12px;margin-left:8px;">✕ Clear Search</button>` : ''}
+            </td>
+          </tr>`;
+      } else {
+        tbody.innerHTML = paginatedRecords.map((row) => {
+          const isPeach = String(row.month || '').toLowerCase().includes('jul');
+          const isSelected = (state.dmSelectedIds || []).includes(String(row.id));
+          return `
+            <tr class="${isPeach ? 'month-highlight' : ''}${isSelected ? ' row-selected' : ''}">
+              <td class="dm-row-select-cell">
+                <input type="checkbox" class="dm-row-cb" ${isSelected ? 'checked' : ''} onchange="dmToggleSelectRow('${row.id}', this.checked)" title="Select this record" />
+              </td>
+              ${visibleCols.map((col, idx) => {
+            let stickyClass = '';
+            if (isStandardPrefix && idx === 0) stickyClass = 'sticky-1';
+            else if (isStandardPrefix && idx === 1) stickyClass = 'sticky-2';
+            else if (isStandardPrefix && idx === 2) stickyClass = 'sticky-3';
+            else if (isStandardPrefix && idx === 3) stickyClass = 'sticky-4';
+            return renderDmCell(col, row, fmtAmt, stickyClass);
+          }).join('')}
+              <td class="sticky-right" style="text-align:center;">
+                <div class="dm-actions" style="justify-content:center;">
+                  <button class="dm-edit-btn" onclick="dmOpenEdit('${row.id}')">✏ Edit</button>
+                  ${state.dmShowHidden
+              ? `<button class="dm-restore-btn" title="Restore to Data Manager view" onclick="dmRestore('${row.id}')">♻ Restore</button>
+                 <button class="dm-perm-delete-btn" title="Permanently delete from database" onclick="dmPermanentDelete('${row.id}')">🗑️ Delete</button>`
+              : `<button class="dm-remove-btn" title="Remove from list (data remains safely in database, moves to Show Removed folder)" onclick="dmRemoveFromList('${row.id}')">✕ Remove</button>`}
+                </div>
+              </td>
+            </tr>`;
+        }).join('');
+      }
+
+      const selAllEl = document.getElementById('dm-select-all');
+      if (selAllEl) {
+        selAllEl.checked = paginatedRecords.length > 0 && paginatedRecords.every(r => (state.dmSelectedIds || []).includes(String(r.id)));
+      }
+      const selWrap = document.getElementById('dm-selection-bar-wrap');
+      if (selWrap) {
+        selWrap.innerHTML = renderDmSelectionBar();
+      }
+
+      // Update Pagination HTML
+      const renderPaginationHtml = () => `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0 10px;font-size:12.5px;color:var(--slate);flex-wrap:wrap;gap:10px;">
+          <div>Showing <strong>${totalCount > 0 ? startIndex + 1 : 0}–${Math.min(startIndex + pageSize, totalCount)}</strong> of <strong>${totalCount}</strong> records</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <span>Page ${state.dmPage} of ${totalPages}</span>
+            <button class="btn btn-ghost btn-sm" style="padding:4px 10px;font-size:12px;" ${state.dmPage <= 1 ? 'disabled' : ''} onclick="state.dmPage--;dmUpdateTableViewOnly()">Previous</button>
+            <button class="btn btn-ghost btn-sm" style="padding:4px 10px;font-size:12px;" ${state.dmPage >= totalPages ? 'disabled' : ''} onclick="state.dmPage++;dmUpdateTableViewOnly()">Next</button>
+            <select class="dm-select-filter" style="padding:4px 8px;font-size:12px;min-width:90px;" onchange="state.dmPageSize=Number(this.value);state.dmPage=1;dmUpdateTableViewOnly()">
+              <option value="25" ${pageSize === 25 ? 'selected' : ''}>25 / page</option>
+              <option value="50" ${pageSize === 50 ? 'selected' : ''}>50 / page</option>
+              <option value="100" ${pageSize === 100 ? 'selected' : ''}>100 / page</option>
+              <option value="500" ${pageSize === 500 ? 'selected' : ''}>500 / page</option>
+            </select>
+          </div>
+        </div>`;
+
+      const pagTop = document.getElementById('dm-pagination-top');
+      const pagBottom = document.getElementById('dm-pagination-bottom');
+      if (pagTop) pagTop.innerHTML = renderPaginationHtml();
+      if (pagBottom) pagBottom.innerHTML = renderPaginationHtml();
+
+      // Show or hide clear button
+      const clearBtn = document.getElementById('dm-search-clear');
+      if (clearBtn) {
+        clearBtn.style.display = state.dmSearch ? 'inline-block' : 'none';
+      }
+    }
+    window.dmUpdateTableViewOnly = dmUpdateTableViewOnly;
+
+    function dmLoadFromApplication(appNoOrId) {
+      if (!appNoOrId) return;
+      const allApps = [...(state.applications || []), ...getLocalApplications()];
+      if (state.form && state.form.appNo) {
+        allApps.push({ ...state.form, id: state.editingAppId || state.form.appNo });
+      }
+      const q = String(appNoOrId).toLowerCase().trim();
+      const app = allApps.find(a => (a.appNo && a.appNo.toLowerCase() === q) || String(a.id).toLowerCase() === q || (a.app_no && a.app_no.toLowerCase() === q));
+      if (!app) {
+        showToast('Application not found for: ' + appNoOrId, 'error');
+        return;
+      }
+
+      if (!state.dmForm) state.dmForm = {};
+      const payload = appToDmPayload(app);
+
+      // Explicitly map Employment Category from Apply Loan and auto-select option
+      const categoryOption = mapEmploymentCategoryToDm(app.applicantType || app.applicant_type || payload.category);
+      payload.category = categoryOption;
+
+      // Preserve existing ID if editing
+      if (state.dmEditing) payload.id = state.dmEditing;
+
+      state.dmForm = { ...state.dmForm, ...payload, category: categoryOption, appId: app.appNo || app.id };
+      render();
+      showToast(`Data fetched from ${app.appNo || app.id}: Category auto-selected as "${categoryOption}"!`, 'success');
+    }
+    window.dmLoadFromApplication = dmLoadFromApplication;
 
     function dmOpenAdd() {
       const empty = {};
@@ -8888,27 +9960,12 @@
     }
 
     function dmOpenEdit(id) {
-      const recordId = Number(id);
-      const rec = state.dmData.find(r => r.id === recordId);
+      const rec = (state.dmData || []).find(r => String(r.id) === String(id) || (r.appId && String(r.appId) === String(id)));
       if (!rec) return;
       state.dmForm = { ...rec };
-      state.dmEditing = recordId;
+      state.dmEditing = rec.id;
       state.dmModal = true;
       state.dmTab = 'basic';
-      render();
-    }
-
-    async function dmDelete(id) {
-      const recordId = Number(id);
-      if (!confirm('Delete this record?')) return;
-      try {
-        await deleteDmRecord(recordId);
-        state.dmData = state.dmData.filter(r => r.id !== recordId);
-        addAuditLog('DM_DELETE', `Deleted record ID ${recordId}`);
-        showToast('Record deleted.', 'success');
-      } catch (e) {
-        showToast('Could not delete record.', 'error');
-      }
       render();
     }
 
@@ -9070,9 +10127,9 @@
           <div>Showing <strong>${totalCount > 0 ? startIndex + 1 : 0}–${Math.min(startIndex + pageSize, totalCount)}</strong> of <strong>${totalCount}</strong> records</div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <span>Page ${state.dmPage} of ${totalPages}</span>
-            <button class="btn btn-ghost btn-sm" style="padding:4px 10px;font-size:12px;" ${state.dmPage <= 1 ? 'disabled' : ''} onclick="state.dmPage--;render()">Previous</button>
-            <button class="btn btn-ghost btn-sm" style="padding:4px 10px;font-size:12px;" ${state.dmPage >= totalPages ? 'disabled' : ''} onclick="state.dmPage++;render()">Next</button>
-            <select class="dm-select-filter" style="padding:4px 8px;font-size:12px;min-width:90px;" onchange="state.dmPageSize=Number(this.value);state.dmPage=1;render()">
+            <button class="btn btn-ghost btn-sm" style="padding:4px 10px;font-size:12px;" ${state.dmPage <= 1 ? 'disabled' : ''} onclick="state.dmPage--;dmUpdateTableViewOnly()">Previous</button>
+            <button class="btn btn-ghost btn-sm" style="padding:4px 10px;font-size:12px;" ${state.dmPage >= totalPages ? 'disabled' : ''} onclick="state.dmPage++;dmUpdateTableViewOnly()">Next</button>
+            <select class="dm-select-filter" style="padding:4px 8px;font-size:12px;min-width:90px;" onchange="state.dmPageSize=Number(this.value);state.dmPage=1;dmUpdateTableViewOnly()">
               <option value="25" ${pageSize === 25 ? 'selected' : ''}>25 / page</option>
               <option value="50" ${pageSize === 50 ? 'selected' : ''}>50 / page</option>
               <option value="100" ${pageSize === 100 ? 'selected' : ''}>100 / page</option>
@@ -9088,18 +10145,19 @@
             <div class="spf-title">📊 Data Manager (Loan Application Master Sheet)</div>
             <div class="spf-sub">Manage, filter, add & export loan applications in spreadsheet view.</div>
           </div>
-          <div style="display:flex;gap:10px;align-items:center;">
-            <button class="btn btn-amber" onclick="syncPortalApplications()" style="white-space:nowrap;font-size:13.5px;padding:9px 18px;">⚡ Sync Portal Applications</button>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <button class="btn btn-emerald" onclick="dmFetchAllFromApplyLoan()" style="background:#059669;color:#fff;border:none;white-space:nowrap;font-size:13.5px;padding:9px 18px;font-weight:700;display:inline-flex;align-items:center;gap:6px;border-radius:6px;cursor:pointer;" title="Sync all loan applications from Apply Loan into Data Manager and master Excel">🔄 Sync from Apply Loan</button>
+            <button class="btn btn-ghost" onclick="dmToggleShowHidden()" style="white-space:nowrap;font-size:13.5px;padding:9px 16px;font-weight:700;display:inline-flex;align-items:center;gap:6px;border-radius:6px;cursor:pointer;${state.dmShowHidden ? 'background:#fef3c7;border:1.5px solid #f59e0b;color:#92400e;' : 'border:1.5px solid #cbd5e1;'}" title="Records removed from Data Manager are still in the database. View and restore them here.">${state.dmShowHidden ? '← Back to Active Records' : `🗂️ Show Removed (${dmHiddenCount()})`}</button>
             <button class="btn btn-primary" onclick="dmOpenAdd()" style="white-space:nowrap;font-size:13.5px;padding:9px 20px;">+ Add Record</button>
           </div>
         </div>
 
         <!-- KPI Cards -->
-        <div class="dm-kpi-bar">
-          <div class="dm-kpi-card"><div class="kpi-label">Total</div><div class="kpi-val">${totalCount}</div></div>
-          <div class="dm-kpi-card"><div class="kpi-label">Applied</div><div class="kpi-val">${fmtAmt(totalApplied)}</div></div>
-          <div class="dm-kpi-card kpi-sanction"><div class="kpi-label">Sanctioned</div><div class="kpi-val">${fmtAmt(totalSanctioned)}</div></div>
-          <div class="dm-kpi-card kpi-disb"><div class="kpi-label">Disbursed</div><div class="kpi-val">${fmtAmt(totalDisbursed)}</div></div>
+        <div class="dm-kpi-bar" id="dm-kpi-bar">
+          <div class="dm-kpi-card"><div class="kpi-label">Total</div><div class="kpi-val" id="dm-kpi-total">${totalCount}</div></div>
+          <div class="dm-kpi-card"><div class="kpi-label">Applied</div><div class="kpi-val" id="dm-kpi-applied">${fmtAmt(totalApplied)}</div></div>
+          <div class="dm-kpi-card kpi-sanction"><div class="kpi-label">Sanctioned</div><div class="kpi-val" id="dm-kpi-sanctioned">${fmtAmt(totalSanctioned)}</div></div>
+          <div class="dm-kpi-card kpi-disb"><div class="kpi-label">Disbursed</div><div class="kpi-val" id="dm-kpi-disbursed">${fmtAmt(totalDisbursed)}</div></div>
         </div>
 
         <div style="background:var(--white);border:1.5px solid var(--line);border-radius:var(--radius-lg);padding:18px 20px;box-shadow:var(--shadow-sm);">
@@ -9107,15 +10165,16 @@
             <div class="dm-filter-group">
               <div class="dm-search-wrap">
                 <span class="dm-search-icon">🔍</span>
-                <input class="dm-search" placeholder="🔍 Search by Applicant, App ID, Bank, Connector..." value="${state.dmSearch || ''}" oninput="state.dmSearch=this.value;state.dmPage=1;render()"/>
+                <input id="dm-search-input" class="dm-search" placeholder="🔍 Search by Applicant, App ID, Bank, Connector..." value="${escapeHtml(state.dmSearch || '')}" oninput="dmHandleSearchInput(this.value)" autocomplete="off" />
+                <button type="button" id="dm-search-clear" class="dm-search-clear" style="display:${state.dmSearch ? 'inline-block' : 'none'};" onclick="dmClearSearch()" title="Clear search">✕</button>
               </div>
-              <select class="dm-select-filter" onchange="state.dmMonthFilter=this.value;state.dmPage=1;render()">
+              <select id="dm-filter-month" class="dm-select-filter" onchange="state.dmMonthFilter=this.value;state.dmPage=1;dmUpdateTableViewOnly()">
                 ${months.map(m => `<option value="${m}" ${state.dmMonthFilter === m ? 'selected' : ''}>Month: ${m}</option>`).join('')}
               </select>
-              <select class="dm-select-filter" onchange="state.dmDecisionFilter=this.value;state.dmPage=1;render()">
+              <select id="dm-filter-decision" class="dm-select-filter" onchange="state.dmDecisionFilter=this.value;state.dmPage=1;dmUpdateTableViewOnly()">
                 ${decisions.map(d => `<option value="${d}" ${state.dmDecisionFilter === d ? 'selected' : ''}>Decision: ${d}</option>`).join('')}
               </select>
-              <select class="dm-select-filter" onchange="state.dmBankFilter=this.value;state.dmPage=1;render()">
+              <select id="dm-filter-bank" class="dm-select-filter" onchange="state.dmBankFilter=this.value;state.dmPage=1;dmUpdateTableViewOnly()">
                 ${banks.map(b => `<option value="${b}" ${state.dmBankFilter === b ? 'selected' : ''}>Bank: ${b}</option>`).join('')}
               </select>
 
@@ -9170,12 +10229,38 @@
             </div>
           </div>
 
-          ${renderPaginationControls()}
+          ${state.dmShowHidden ? `
+            <div style="background:#fffbeb;border:1.5px solid #fde68a;border-radius:8px;padding:12px 16px;margin:12px 0 6px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <span style="font-size:22px;">🗂️</span>
+                <div>
+                  <div style="font-weight:700;font-size:14px;color:#92400e;">Removed Records Folder (${totalCount} record${totalCount === 1 ? '' : 's'})</div>
+                  <div style="font-size:12px;color:#b45309;">These records are removed from the active list. You can restore them back or permanently delete them from the database.</div>
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" onclick="dmRestoreAll()" style="background:#ecfdf5;border:1px solid #6ee7b7;color:#047857;font-weight:700;padding:6px 12px;font-size:12px;">♻ Restore All</button>
+                <button type="button" class="btn btn-sm" onclick="dmPermanentDeleteAll()" style="background:#fef2f2;border:1px solid #fca5a5;color:#b91c1c;font-weight:700;padding:6px 12px;font-size:12px;">🗑️ Delete All Permanently</button>
+                <button type="button" class="btn btn-sm btn-primary" onclick="dmToggleShowHidden()" style="padding:6px 14px;font-size:12px;">← Back to Active Records</button>
+              </div>
+            </div>
+          ` : ''}
+
+          <div id="dm-selection-bar-wrap">
+            ${renderDmSelectionBar()}
+          </div>
+
+          <div id="dm-pagination-top">
+            ${renderPaginationControls()}
+          </div>
 
           <div class="dm-table-wrap">
             <table class="dm-table">
               <thead>
                 <tr>
+                  <th style="width:38px;text-align:center;">
+                    <input type="checkbox" id="dm-select-all" class="dm-row-cb" ${paginatedRecords.length > 0 && paginatedRecords.every(r => (state.dmSelectedIds || []).includes(String(r.id))) ? 'checked' : ''} onchange="dmToggleSelectAll(this.checked)" title="Select/Deselect all visible records" />
+                  </th>
                   ${visibleCols.map((col, idx) => {
         let stickyClass = '';
         if (isStandardPrefix && idx === 0) stickyClass = 'sticky-1';
@@ -9187,13 +10272,23 @@
                   <th class="sticky-right" style="text-align:center;">Actions</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody id="dm-tbody">
                 ${paginatedRecords.length === 0
-          ? `<tr><td colspan="${visibleCols.length + 1}" class="dm-empty">No matching records found.</td></tr>`
+          ? `<tr>
+              <td colspan="${visibleCols.length + 2}" class="dm-empty" style="text-align:center;padding:32px 16px;">
+                <div style="font-size:15px;font-weight:700;color:var(--navy);margin-bottom:6px;">No matching records found${state.dmSearch ? ` for "${escapeHtml(state.dmSearch)}"` : ''}.</div>
+                <div style="font-size:12.5px;color:var(--slate);margin-bottom:12px;">Fetch loan applications from Apply Loan to populate Data Manager immediately.</div>
+                <button class="btn btn-primary btn-sm" onclick="dmFetchAllFromApplyLoan()" style="padding:6px 14px;font-size:12px;">📥 Fetch from Apply Loan</button>
+              </td>
+            </tr>`
           : paginatedRecords.map((row) => {
             const isPeach = String(row.month || '').toLowerCase().includes('jul');
+            const isSelected = (state.dmSelectedIds || []).includes(String(row.id));
             return `
-                      <tr class="${isPeach ? 'month-highlight' : ''}">
+                      <tr class="${isPeach ? 'month-highlight' : ''}${isSelected ? ' row-selected' : ''}">
+                        <td class="dm-row-select-cell">
+                          <input type="checkbox" class="dm-row-cb" ${isSelected ? 'checked' : ''} onchange="dmToggleSelectRow('${row.id}', this.checked)" title="Select this record" />
+                        </td>
                         ${visibleCols.map((col, idx) => {
               let stickyClass = '';
               if (isStandardPrefix && idx === 0) stickyClass = 'sticky-1';
@@ -9204,8 +10299,11 @@
             }).join('')}
                         <td class="sticky-right" style="text-align:center;">
                           <div class="dm-actions" style="justify-content:center;">
-                            <button class="dm-edit-btn" onclick="dmOpenEdit(${row.id})">✏ Edit</button>
-                            <button class="dm-delete-btn" onclick="dmDelete(${row.id})">🗑</button>
+                            <button class="dm-edit-btn" onclick="dmOpenEdit('${row.id}')">✏ Edit</button>
+                            ${state.dmShowHidden
+                ? `<button class="dm-restore-btn" title="Restore to Data Manager view" onclick="dmRestore('${row.id}')">♻ Restore</button>
+                   <button class="dm-perm-delete-btn" title="Permanently delete from database" onclick="dmPermanentDelete('${row.id}')">🗑️ Delete</button>`
+                : `<button class="dm-remove-btn" title="Remove from list (data stays safely in database, moves to Show Removed folder)" onclick="dmRemoveFromList('${row.id}')">✕ Remove</button>`}
                           </div>
                         </td>
                       </tr>`;
@@ -9213,7 +10311,9 @@
               </tbody>
             </table>
           </div>
-          ${renderPaginationControls()}
+          <div id="dm-pagination-bottom">
+            ${renderPaginationControls()}
+          </div>
         </div>
       </div>
       ${state.dmModal ? renderDmModal() : ''}`;
@@ -9230,9 +10330,40 @@
           <div class="dm-modal-header">
             <div>
               <div style="font-size:18px;font-weight:700;">${state.dmEditing ? '✏ Edit Loan Record' : '➕ Add New Loan Record'}</div>
-              <div style="font-size:12px;opacity:0.8;margin-top:2px;">Fill in application details across the tabs below.</div>
+              <div style="font-size:12px;opacity:0.8;margin-top:2px;">Fill in application details across the tabs below or auto-fetch from an existing loan application.</div>
             </div>
             <button class="dm-modal-close-btn" onclick="closeDmModal()" title="Close Modal">✕</button>
+          </div>
+
+          <!-- Application Fetch Bar (Syncs & auto-selects Employment Category from Apply Loan) -->
+          <div style="background:#f0fdf4;border-bottom:1.5px solid #bbf7d0;padding:10px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;color:#166534;">
+              <span>⚡ Fetch from Apply Loan:</span>
+            </div>
+            <div style="flex:1;min-width:240px;max-width:440px;">
+              <select id="dm-app-loader-select" class="dm-select" style="background:#fff;border:1.5px solid #86efac;font-weight:700;font-size:12.5px;padding:6px 10px;width:100%;color:#0f172a;border-radius:6px;" onchange="if(this.value) dmLoadFromApplication(this.value)">
+                <option value="">-- Select Application to Auto-Select Category --</option>
+                ${(() => {
+            const appsList = [...(state.applications || []), ...getLocalApplications()];
+            if (state.form && state.form.appNo) {
+              appsList.push({ ...state.form, id: state.editingAppId || state.form.appNo });
+            }
+            const seen = new Set();
+            const uniqueApps = appsList.filter(a => {
+              const key = String(a.appNo || a.id || '').trim();
+              if (!key || seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            });
+            return uniqueApps.map(a => `<option value="${a.appNo || a.id}" ${state.dmForm.appId === (a.appNo || a.id) ? 'selected' : ''}>${a.appNo || a.id} — ${[a.firstName, a.lastName].filter(Boolean).join(' ') || a.businessName || 'Applicant'} (${a.applicantType || 'Salaried'})</option>`).join('');
+          })()}
+              </select>
+            </div>
+            ${state.dmForm.category ? `
+              <div style="font-size:12px;background:#dcfce7;color:#15803d;padding:4px 10px;border-radius:20px;font-weight:700;border:1px solid #86efac;display:inline-flex;align-items:center;gap:4px;">
+                <span>✓ Category Auto-Selected: <b>${escapeHtml(state.dmForm.category)}</b></span>
+              </div>
+            ` : ''}
           </div>
 
           <!-- Section Tabs -->
@@ -9248,21 +10379,28 @@
           <div class="dm-modal-body">
             <div class="dm-form-grid">
               ${sectionFields.map(c => {
-          const val = state.dmForm[c.key] || '';
-          return `
+            const val = state.dmForm[c.key] || '';
+            return `
                 <div class="dm-field-group">
                   <label class="dm-field-label">${c.label}</label>
                   ${c.type === 'select'
-              ? `<select class="dm-select" data-dmf="${c.key}">
+                ? `<select class="dm-select" data-dmf="${c.key}">
                          <option value="">-- Select ${c.label} --</option>
-                         ${c.options.map(opt => `<option value="${opt}" ${val === opt ? 'selected' : ''}>${opt}</option>`).join('')}
+                         ${c.options.map(opt => {
+                  const isSel = (val === opt) ||
+                    (c.key === 'category' && opt === 'Business' && String(val).toLowerCase().includes('business')) ||
+                    (c.key === 'category' && opt === 'Salaried' && String(val).toLowerCase().includes('salaried'));
+                  return `<option value="${opt}" ${isSel ? 'selected' : ''}>${opt}</option>`;
+                }).join('')}
                        </select>`
-              : ['appliedAmount', 'sanctionAmount', 'disbAmount', 'll', 'gx', 'pf', 'emi', 'ddRtgsAmount', 'noi', 'pdcAmount'].includes(c.key)
-                ? `<input type="text" inputmode="numeric" class="dm-input" data-dmf="${c.key}" value="${toIndianCommas(val)}" placeholder="e.g. 25,00,000" oninput="this.value=toIndianCommas(this.value);state.dmForm['${c.key}']=this.value.replace(/[^0-9.]/g,'');"/>`
-                : `<input type="${c.type}" class="dm-input" data-dmf="${c.key}" value="${String(val).replace(/"/g, '&quot;')}" placeholder="Enter ${c.label}…"/>`
-            }
+                : ['appliedAmount', 'sanctionAmount', 'disbAmount', 'll', 'gx', 'pf', 'emi', 'ddRtgsAmount', 'noi', 'pdcAmount'].includes(c.key)
+                  ? `<input type="text" inputmode="numeric" class="dm-input" data-dmf="${c.key}" value="${toIndianCommas(val)}" placeholder="e.g. 25,00,000" oninput="this.value=toIndianCommas(this.value);state.dmForm['${c.key}']=this.value.replace(/[^0-9.]/g,'');"/>`
+                  : c.key === 'appId'
+                    ? `<input type="${c.type}" class="dm-input" data-dmf="${c.key}" value="${String(val).replace(/"/g, '&quot;')}" placeholder="Enter or paste App ID…" onchange="if(this.value){ dmLoadFromApplication(this.value); }"/>`
+                    : `<input type="${c.type}" class="dm-input" data-dmf="${c.key}" value="${String(val).replace(/"/g, '&quot;')}" placeholder="Enter ${c.label}…"/>`
+              }
                 </div>`;
-        }).join('')}
+          }).join('')}
             </div>
           </div>
 
@@ -10119,7 +11257,12 @@
         await apiRequest('/financial-datasheets', { method: 'POST', body: JSON.stringify(payload) });
         localStorage.setItem('sf_fd_datasheet_local', JSON.stringify(state.fdData));
         addAuditLog('FD_SAVE', `Saved financial datasheet: ${state.fdData.title}`);
-        showToast('Financial datasheet saved to server & local database.', 'success');
+
+        if (state.fdData.selectedAppId) {
+          await fdMapToApplication(true);
+        } else {
+          showToast('Financial datasheet saved to server & local database.', 'success');
+        }
       } catch (e) {
         localStorage.setItem('sf_fd_datasheet_local', JSON.stringify(state.fdData));
         showToast('Saved locally (offline mode).', 'success');
@@ -10179,13 +11322,27 @@
       }
     }
 
-    function fdFetchApplicationData() {
-      const appId = state.fdData.selectedAppId;
-      if (!appId) return;
-      const app = state.applications.find(a => a.id === appId || a.appNo === appId);
+    function fdFetchApplicationData(explicitAppId) {
+      const allApps = getAllKnownApplications();
+      const appId = explicitAppId || (state.fdData && state.fdData.selectedAppId);
+      if (!appId) {
+        if (allApps.length > 0) {
+          state.fdData.selectedAppId = allApps[0].appNo || allApps[0].id;
+          return fdFetchApplicationData(state.fdData.selectedAppId);
+        }
+        return;
+      }
+      const q = String(appId).toLowerCase().trim();
+      const app = allApps.find(a =>
+        (a.appNo && String(a.appNo).toLowerCase() === q) ||
+        String(a.id).toLowerCase() === q ||
+        (a.app_no && String(a.app_no).toLowerCase() === q)
+      );
       if (!app) return;
+      state.fdData.selectedAppId = app.appNo || app.id;
 
-      const isBiz = (app.applicantType || '').toLowerCase().includes('business');
+      const isBiz = (app.applicantType || '').toLowerCase().includes('business') || (app.applicantType || '').toLowerCase().includes('self');
+      state.fdData.borrowerType = isBiz ? 'Business' : 'Salaried';
 
       // 1. Name: Person's name (e.g. Amol shyamrao Junghare)
       const fullName = [app.firstName, app.middleName, app.lastName].filter(Boolean).join(' ').trim()
@@ -10195,23 +11352,25 @@
       const dojVal = app.doj || app.empDoj || '';
       const vintageVal = isBiz
         ? (app.businessVintage || app.currVintage || '')
-        : (app.empVintage || app.currVintage || '');
+        : (app.empVintage || app.currVintage || app.totalExperience || '');
 
       // 3. Business/Employer Name
-      const employerVal = isBiz ? (app.businessName || '') : (app.employerName || '');
+      const employerVal = isBiz ? (app.businessName || '') : (app.employerName || app.companyName || '');
 
       // 4. DOB / Age in yrs
       const dobVal = app.dob || '';
       const ageVal = dobVal ? calcAgeFromDob(dobVal) : (app.age || '');
 
-      // 5. Business Address
+      // 5. Business / Office Address
       const addressVal = isBiz
         ? (app.businessAddress || app.officeAddress || app.currAddress || '')
         : (app.officeAddress || app.currAddress || '');
 
-      // Financials / ITR
+      // Financials / ITR / Salary
       const y1Turnover = isBiz ? (Number(app.annualIncome) || Number(app.turnover) || 0) : 0;
-      const y1NetIncome = Number(app.netIncome) || (isBiz ? (app.annualIncome ? Math.round(Number(app.annualIncome) / 12) : 0) : (Number(app.monthlyIncome) || 0));
+      const y1NetIncome = isBiz
+        ? (Number(app.netIncome) || (app.annualIncome ? Math.round(Number(app.annualIncome) / 12) : 0))
+        : (Number(app.monthlyIncome) || (Number(app.annualIncome) ? Math.round(Number(app.annualIncome) / 12) : 0) || Number(app.netIncome) || 0);
 
       // Primary Applicant Entity
       const entities = [
@@ -10226,9 +11385,9 @@
           age: ageVal,
           businessAddress: addressVal,
           years: [
-            { date: "31-Oct-25", turnover: y1Turnover, netIncome: y1NetIncome, depreciation: 0, interest: 0, rent: 0, addIncome: 0, taxPaid: 0 },
-            { date: "23-Oct-24", turnover: 0, netIncome: 0, depreciation: 0, interest: 0, rent: 0, addIncome: 0, taxPaid: 0 },
-            { date: "14-Oct-23", turnover: 0, netIncome: 0, depreciation: 0, interest: 0, rent: 0, addIncome: 0, taxPaid: 0 }
+            { date: "FY 2024-25", turnover: y1Turnover, netIncome: y1NetIncome, depreciation: 0, interest: 0, rent: 0, addIncome: 0, taxPaid: 0 },
+            { date: "FY 2023-24", turnover: 0, netIncome: 0, depreciation: 0, interest: 0, rent: 0, addIncome: 0, taxPaid: 0 },
+            { date: "FY 2022-23", turnover: 0, netIncome: 0, depreciation: 0, interest: 0, rent: 0, addIncome: 0, taxPaid: 0 }
           ]
         }
       ];
@@ -10344,10 +11503,10 @@
       showToast(`Fetched profile, loans, banking & property details for ${fullName} (${app.appNo})!`, 'success');
     }
 
-    async function fdMapToApplication() {
+    async function fdMapToApplication(silent = false) {
       const appId = state.fdData.selectedAppId;
       if (!appId) {
-        showToast('Please select a loan application from the dropdown to map data.', 'error');
+        if (!silent) showToast('Please select a loan application from the dropdown to map data.', 'error');
         return;
       }
 
@@ -10377,15 +11536,15 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ noi: avg2yrCashflow }),
           });
-          showToast(`Mapped Financial CAM to Application #${app.appNo} (Net Cashflow: ₹${consideredCashflow.toLocaleString('en-IN')})`, 'success');
+          showToast(`Datasheet saved & CAM metrics synced to Application #${app.appNo} (Net Cashflow: ₹${consideredCashflow.toLocaleString('en-IN')})`, 'success');
           addAuditLog('FD_MAPPED_APP', `Mapped CAM to ${app.appNo}`);
         } else {
-          showToast(`Datasheet metrics mapped for ID: ${appId}`, 'success');
+          showToast(`Datasheet saved & metrics mapped for ID: ${appId}`, 'success');
         }
       } catch (e) {
-        showToast('Could not save mapped values to backend.', 'error');
+        if (!silent) showToast('Could not save mapped values to backend.', 'error');
       }
-      render();
+      if (!silent) render();
     }
 
     function fdExportExcel() {
@@ -10847,7 +12006,22 @@
 
       const isUserRole = !state.admin || state.admin.role === 'StandardUser';
       const isAdmin = !isUserRole;
-      const allApps = state.applications || [];
+      const allApps = getAllKnownApplications();
+      const qSelected = String(data.selectedAppId || '').toLowerCase().trim();
+      const selectedApp = allApps.find(a =>
+        (a.appNo && String(a.appNo).toLowerCase() === qSelected) ||
+        String(a.id).toLowerCase() === qSelected ||
+        (a.app_no && String(a.app_no).toLowerCase() === qSelected)
+      );
+      let borrowerType = data.borrowerType;
+      if (selectedApp && selectedApp.applicantType) {
+        borrowerType = (selectedApp.applicantType.toLowerCase().includes('business') || selectedApp.applicantType.toLowerCase().includes('self')) ? 'Business' : 'Salaried';
+        if (state.fdData) state.fdData.borrowerType = borrowerType;
+      } else if (!borrowerType) {
+        borrowerType = 'Business';
+        if (state.fdData) state.fdData.borrowerType = borrowerType;
+      }
+      const isSalaried = borrowerType === 'Salaried';
 
       return `
       <div class="fd-wrapper">
@@ -10855,20 +12029,37 @@
         <!-- Header Title & Action Controls -->
         <div class="spf-header" style="margin-bottom:14px;">
           <div class="spf-header-left">
-            <div class="spf-title">📈 Financial Datasheet (Business & Loan Assessment)</div>
-            <div class="spf-sub">Multi-entity Business Details ITR assessment and Existing Loan Details obligation matrix.</div>
+            <div class="spf-title">📈 Financial Datasheet (${isSalaried ? 'Salaried Income' : 'Business'} & Loan Assessment)</div>
+            <div class="spf-sub">${isSalaried ? 'Multi-entity Employment Details & Salary Assessment with Existing Loan Obligations matrix.' : 'Multi-entity Business Details ITR assessment and Existing Loan Details obligation matrix.'}</div>
           </div>
           <div class="fd-toolbar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
 
-            ${isAdmin ? `
-            <select id="fd-app-picker" class="dm-select-filter" style="max-width:260px;" onchange="state.fdData.selectedAppId=this.value; fdFetchApplicationData(); render()">
+            <!-- Category (Auto-detected from Loan Form or manual if no loan linked) -->
+            ${selectedApp ? `
+              <div style="display:inline-flex;align-items:center;gap:6px;background:${isSalaried ? '#ecfdf5' : '#eff6ff'};border:1.5px solid ${isSalaried ? '#a7f3d0' : '#bfdbfe'};padding:5px 12px;border-radius:6px;font-size:12px;font-weight:700;color:${isSalaried ? '#065f46' : '#1e40af'};" title="Category automatically detected from Loan Application">
+                <span>${isSalaried ? '💼 Salaried' : '🏢 Business'}</span>
+                <span style="font-size:10px;font-weight:600;opacity:0.8;background:${isSalaried ? '#d1fae5' : '#dbeafe'};padding:1px 6px;border-radius:4px;">From Loan Form</span>
+              </div>
+            ` : `
+              <div style="display:inline-flex;align-items:center;background:#e2e8f0;border-radius:6px;padding:2px;gap:2px;">
+                <button type="button" class="btn btn-sm ${!isSalaried ? 'btn-primary' : 'btn-ghost'}" style="padding:4px 10px;font-size:12px;font-weight:700;border-radius:4px;cursor:pointer;" onclick="state.fdData.borrowerType='Business'; render();">🏢 Business</button>
+                <button type="button" class="btn btn-sm ${isSalaried ? 'btn-primary' : 'btn-ghost'}" style="padding:4px 10px;font-size:12px;font-weight:700;border-radius:4px;cursor:pointer;" onclick="state.fdData.borrowerType='Salaried'; render();">💼 Salaried</button>
+              </div>
+            `}
+
+            <!-- Application Link / Selector (Compact & Clean) -->
+            <select id="fd-app-picker" class="dm-select-filter" style="width:230px;max-width:250px;font-weight:700;font-size:12px;color:#0f172a;background:#fff;border:1.5px solid #cbd5e1;border-radius:6px;padding:5px 8px;text-overflow:ellipsis;" onchange="state.fdData.selectedAppId=this.value; fdFetchApplicationData(this.value); render();">
               <option value="">-- Link Loan Application --</option>
-              ${allApps.map(a => `<option value="${a.appNo}" ${data.selectedAppId === a.appNo ? 'selected' : ''}>${a.appNo} — ${a.firstName} ${a.lastName}</option>`).join('')}
+              ${allApps.map(a => {
+        const appName = [a.firstName, a.lastName].filter(Boolean).join(' ') || a.businessName || 'Applicant';
+        const isSel = (data.selectedAppId === a.appNo) || (String(data.selectedAppId).toLowerCase() === String(a.appNo || '').toLowerCase()) || (String(data.selectedAppId) === String(a.id));
+        return `<option value="${a.appNo || a.id}" ${isSel ? 'selected' : ''}>${a.appNo || a.id} — ${appName}</option>`;
+      }).join('')}
             </select>
 
-            <button class="btn btn-amber btn-sm" onclick="fdMapToApplication()">🔗 Map to Application</button>
-            <button class="btn btn-ghost btn-sm" onclick="fdResetPreset()">⚡ Reset Matrix</button>
-            <button class="btn btn-success btn-sm" onclick="fdSaveDatasheet()">💾 Save</button>
+            <button class="btn btn-ghost btn-sm" onclick="fdResetPreset()" title="Reset datasheet matrix to a clean blank template" style="border:1px solid #cbd5e1;font-weight:600;">⚡ Reset Matrix</button>
+            <button class="btn btn-success btn-sm" onclick="fdSaveDatasheet()" title="Save datasheet and sync CAM metrics to the linked loan application" style="font-weight:700;">💾 Save</button>
+            ${isAdmin ? `
             <button class="btn btn-ghost btn-sm" onclick="state.showUnderwritingMatrix = (state.showUnderwritingMatrix === false ? true : false); render();" style="border:1px solid #cbd5e1;font-weight:600;">
               ${state.showUnderwritingMatrix === false ? '👁️ Show Underwriting Matrix (Private)' : '🔒 Hide Underwriting Matrix'}
             </button>
@@ -10877,68 +12068,14 @@
           </div>
         </div>
 
-        <!-- Deal Requirement & Sizing Banner (Direct Excel Replica) -->
-        <div style="background:#ffffff;border:1.5px solid #cbd5e1;border-radius:8px;overflow-x:auto;margin: 10px 0 14px;box-shadow:0 1px 3px rgba(0,0,0,0.06);">
-          <table style="width:100%;border-collapse:collapse;white-space:nowrap;font-family:var(--font-body);font-size:13px;">
-            <tbody>
-              <tr>
-                <td style="background:#bfdbfe;color:#1e3a5f;font-weight:700;padding:9px 16px;border-right:1px solid #93c5fd;width:180px;">
-                  Finance Amount (Rs.)
-                </td>
-                <td style="padding:6px 14px;border-right:1px solid #cbd5e1;background:#f8fafc;width:210px;">
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <span style="font-weight:700;color:#64748b;">₹</span>
-                    <input type="text" inputmode="numeric" class="fd-input fd-bold" style="font-size:14px;color:#0f172a;font-family:var(--font-mono);font-weight:800;padding:4px 8px;border:1px solid #cbd5e1;background:#fff;"
-                      value="${dealFinanceAmount > 0 ? toIndianCommas(dealFinanceAmount) : ''}"
-                      oninput="this.value=toIndianCommas(this.value)"
-                      onchange="fdUpdateDealParam('financeAmount', this.value.replace(/,/g,''))"
-                      placeholder="0" />
-                  </div>
-                </td>
-                <td style="background:#bfdbfe;color:#1e3a5f;font-weight:700;text-align:center;padding:9px 18px;border-right:1px solid #93c5fd;width:80px;">
-                  EMI
-                </td>
-                <td style="background:#fef08a;color:#854d0e;font-weight:900;text-align:center;padding:9px 20px;font-size:16px;font-family:var(--font-mono);border-right:1px solid #facc15;width:160px;">
-                  ₹ ${dealEmi > 0 ? dealEmi.toLocaleString('en-IN') : '0'}
-                </td>
-                <td style="padding:8px 16px;border-right:1px solid #cbd5e1;font-family:var(--font-mono);font-weight:700;color:#1e293b;text-align:center;width:170px;">
-                  ₹ ${dealMaxCap > 0 ? dealMaxCap.toLocaleString('en-IN') : '0'}
-                </td>
-                <td style="padding:8px 16px;border-right:1px solid #cbd5e1;text-align:center;font-weight:700;font-family:var(--font-mono);width:110px;">
-                  <div style="display:inline-flex;align-items:center;gap:4px;">
-                    <input type="number" step="0.1" class="fd-input" style="width:65px;text-align:center;font-weight:700;font-family:var(--font-mono);padding:3px 6px;border:1px solid #cbd5e1;background:#fff;"
-                      value="${dealRoi > 0 ? dealRoi : ''}"
-                      placeholder="0.0"
-                      onchange="fdUpdateDealParam('roi', this.value)" />
-                    <span style="font-weight:700;color:#475569;">%</span>
-                  </div>
-                </td>
-                <td style="padding:8px 16px;border-right:1px solid #cbd5e1;text-align:center;font-weight:700;font-family:var(--font-mono);color:#475569;width:130px;">
-                  <div style="display:inline-flex;align-items:center;gap:4px;">
-                    <input type="number" class="fd-input" style="width:70px;text-align:center;font-weight:700;font-family:var(--font-mono);padding:3px 6px;border:1px solid #cbd5e1;background:#fff;"
-                      value="${dealTenure > 0 ? dealTenure : ''}"
-                      placeholder="0"
-                      onchange="fdUpdateDealParam('tenureMonths', this.value)" />
-                    <span style="font-size:11.5px;color:#64748b;">M</span>
-                  </div>
-                </td>
-                <td style="padding:8px 16px;text-align:right;background:#f8fafc;">
-                  <span style="font-size:11px;color:#64748b;font-weight:600;">Per Lakh EMI: </span>
-                  <b style="font-family:var(--font-mono);color:#2563eb;">₹ ${dealFinanceAmount > 0 && dealEmi > 0 ? Math.round(dealEmi / (dealFinanceAmount / 100000)).toLocaleString('en-IN') : '0'}</b>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Section 1: Business Details & Multi-Entity Financial Matrix (Split 2-Column Layout) -->
+        <!-- Section 1: Business / Employment Details & Multi-Entity Financial Matrix -->
         <div class="fd-section1-split-grid">
 
-          <!-- LEFT CARD (Main): Multi-Entity Business Details & 3-Year ITR Financial Matrix -->
+          <!-- LEFT CARD (Main): Multi-Entity Details & Financial Matrix -->
           <div style="display:flex;flex-direction:column;min-width:0;">
             <div style="font-family:var(--font-display);font-weight:700;font-size:15px;margin-bottom:8px;padding:10px 16px;background:linear-gradient(135deg, #1e293b 0%, #334155 100%);color:#ffffff;border-radius:8px;display:flex;align-items:center;justify-content:space-between;box-shadow:0 2px 4px rgba(0,0,0,0.06);flex-wrap:wrap;gap:8px;">
               <div style="display:flex;align-items:center;gap:8px;">
-                <span>🏢 Section 1A: Business Details & Multi-Entity ITR Matrix</span>
+                <span>${isSalaried ? '💼 Section 1A: Employment Details & Salary Matrix' : '🏢 Section 1A: Business Details & Multi-Entity ITR Matrix'}</span>
               </div>
               <button class="btn btn-primary btn-sm" style="background:#ffffff;color:#1e293b;font-weight:700;cursor:pointer;" onclick="fdAddEntity()">＋ Add Entity</button>
             </div>
@@ -10948,7 +12085,7 @@
                 <thead>
                   <!-- Row 1: Header Roles (Applicant / Co-Applicant / Summary) -->
                   <tr>
-                    <th class="fd-row-lbl" style="background:#fef08a !important;color:#854d0e !important;font-weight:800;font-size:13px;text-align:left;border-bottom:2px solid #facc15 !important;">Business Details</th>
+                     <th class="fd-row-lbl" style="background:#fef08a !important;color:#854d0e !important;font-weight:800;font-size:13px;text-align:left;border-bottom:2px solid #facc15 !important;">${isSalaried ? 'Employment Details' : 'Business Details'}</th>
                     ${entities.map((e, eIdx) => `
                       <th colspan="3" class="fd-header-role">
                         <div style="display:flex;align-items:center;justify-content:center;gap:6px;">
@@ -10958,7 +12095,7 @@
                       </th>
                     `).join('')}
                     <th colspan="2" class="fd-header-role" style="background:#bfdbfe !important;color:#1e3a5f !important;text-align:center;font-weight:800;">
-                      Cashflow Assessment
+                      EMI Calculator
                     </th>
                   </tr>
 
@@ -10970,48 +12107,75 @@
                         <input class="fd-input fd-bold" style="text-align:center;" value="${e.name}" placeholder="Entity / Person Name" onchange="fdUpdateEntityInfo(${eIdx},'name',this.value)"/>
                       </td>
                     `).join('')}
-                    <!-- Live Cashflow Underwriting KPI Summary (Spans Profile Rows 2-6) -->
+                    <!-- EMI Calculator (Spans Profile Rows 2-6) -->
                     <td colspan="2" rowspan="5" style="vertical-align:middle;padding:10px 14px;background:linear-gradient(135deg, #f0fdf4 0%, #eff6ff 100%);border-left:1.5px solid #93c5fd;border-bottom:1.5px solid #93c5fd;box-shadow:inset 0 1px 3px rgba(0,0,0,0.03);">
-                      <div style="display:flex;flex-direction:column;gap:7px;min-width:210px;">
-                        <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #bfdbfe;padding-bottom:5px;">
-                          <span style="font-size:11px;font-weight:700;color:#1e40af;text-transform:uppercase;letter-spacing:0.03em;">📊 2-Yr Avg Cashflow</span>
-                          <span style="font-family:var(--font-mono);font-size:13px;font-weight:800;color:#047857;">${avg2yrCashflow > 0 ? '₹ ' + fdFormatNum(avg2yrCashflow) : '—'}</span>
+                      <div style="display:flex;flex-direction:column;gap:7px;min-width:220px;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #bfdbfe;padding-bottom:5px;">
+                          <span style="font-size:11px;font-weight:700;color:#1e40af;text-transform:uppercase;letter-spacing:0.03em;">💰 Finance Amt</span>
+                          <div style="display:flex;align-items:center;gap:4px;">
+                            <span style="font-weight:700;color:#64748b;">₹</span>
+                            <input type="text" inputmode="numeric" class="fd-input fd-bold" style="width:110px;text-align:right;font-size:13px;color:#0f172a;font-family:var(--font-mono);font-weight:800;padding:3px 6px;border:1px solid #cbd5e1;background:#fff;"
+                              value="${dealFinanceAmount > 0 ? toIndianCommas(dealFinanceAmount) : ''}"
+                              oninput="this.value=toIndianCommas(this.value)"
+                              onchange="fdUpdateDealParam('financeAmount', this.value.replace(/,/g,''))"
+                              placeholder="0" />
+                          </div>
+                        </div>
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #bfdbfe;padding-bottom:5px;">
+                          <span style="font-size:11px;font-weight:700;color:#1e40af;text-transform:uppercase;letter-spacing:0.03em;">📈 ROI</span>
+                          <div style="display:flex;align-items:center;gap:4px;">
+                            <input type="number" step="0.1" class="fd-input" style="width:65px;text-align:center;font-weight:700;font-family:var(--font-mono);padding:3px 6px;border:1px solid #cbd5e1;background:#fff;"
+                              value="${dealRoi > 0 ? dealRoi : ''}"
+                              placeholder="0.0"
+                              onchange="fdUpdateDealParam('roi', this.value)" />
+                            <span style="font-weight:700;color:#475569;">%</span>
+                          </div>
+                        </div>
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #bfdbfe;padding-bottom:5px;">
+                          <span style="font-size:11px;font-weight:700;color:#1e40af;text-transform:uppercase;letter-spacing:0.03em;">📅 Tenure</span>
+                          <div style="display:flex;align-items:center;gap:4px;">
+                            <input type="number" class="fd-input" style="width:65px;text-align:center;font-weight:700;font-family:var(--font-mono);padding:3px 6px;border:1px solid #cbd5e1;background:#fff;"
+                              value="${dealTenure > 0 ? dealTenure : ''}"
+                              placeholder="0"
+                              onchange="fdUpdateDealParam('tenureMonths', this.value)" />
+                            <span style="font-size:11.5px;color:#64748b;">M</span>
+                          </div>
                         </div>
                         <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #bfdbfe;padding-bottom:5px;">
-                          <span style="font-size:11px;font-weight:700;color:#1e40af;text-transform:uppercase;letter-spacing:0.03em;">🎯 Consider Year</span>
-                          <span style="font-family:var(--font-mono);font-size:13px;font-weight:800;color:#1e3a5f;">${consideredCashflow > 0 ? '₹ ' + fdFormatNum(consideredCashflow) : '—'}</span>
+                          <span style="font-size:11px;font-weight:700;color:#1e40af;text-transform:uppercase;letter-spacing:0.03em;">🏦 Max Cap</span>
+                          <span style="font-family:var(--font-mono);font-size:13px;font-weight:800;color:#1e293b;">₹ ${dealMaxCap > 0 ? dealMaxCap.toLocaleString('en-IN') : '0'}</span>
                         </div>
                         <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #bfdbfe;padding-bottom:5px;">
-                          <span style="font-size:11px;font-weight:700;color:#1e40af;text-transform:uppercase;letter-spacing:0.03em;">📅 Monthly Net Cash</span>
-                          <span style="font-family:var(--font-mono);font-size:13px;font-weight:800;color:#2563eb;">₹ ${monthlyIncomeCapacity > 0 ? monthlyIncomeCapacity.toLocaleString('en-IN') : '0'}</span>
+                          <span style="font-size:11px;font-weight:700;color:#1e40af;text-transform:uppercase;letter-spacing:0.03em;">Per Lakh EMI</span>
+                          <span style="font-family:var(--font-mono);font-size:13px;font-weight:800;color:#2563eb;">₹ ${dealFinanceAmount > 0 && dealEmi > 0 ? Math.round(dealEmi / (dealFinanceAmount / 100000)).toLocaleString('en-IN') : '0'}</span>
                         </div>
                         <div style="display:flex;align-items:center;justify-content:space-between;background:#fef08a;padding:5px 8px;border-radius:5px;border:1px solid #facc15;margin-top:2px;">
-                          <span style="font-size:11px;font-weight:800;color:#854d0e;">Max EMI @ 60% FOIR</span>
-                          <span style="font-family:var(--font-mono);font-size:13px;font-weight:900;color:#854d0e;">₹ ${monthlyIncomeCapacity > 0 ? Math.round(monthlyIncomeCapacity * 0.60).toLocaleString('en-IN') : '0'}</span>
+                          <span style="font-size:11px;font-weight:800;color:#854d0e;">EMI</span>
+                          <span style="font-family:var(--font-mono);font-size:14px;font-weight:900;color:#854d0e;">₹ ${dealEmi > 0 ? dealEmi.toLocaleString('en-IN') : '0'}</span>
                         </div>
                       </div>
                     </td>
                   </tr>
 
-                  <!-- Row 3: DOJ / Vintage in Yrs -->
+                  <!-- Row 3: DOJ / Experience / Vintage in Yrs -->
                   <tr>
-                    <td class="fd-row-lbl">DOJ / Vintage in Yrs</td>
+                    <td class="fd-row-lbl">${isSalaried ? 'DOJ / Experience in Yrs' : 'DOJ / Vintage in Yrs'}</td>
                     ${entities.map((e, eIdx) => `
                       <td colspan="2" class="fd-entity-cell">
                         <input class="fd-input" style="text-align:center;" value="${e.doj || ''}" placeholder="DD-Mon-YY" onchange="fdUpdateEntityInfo(${eIdx},'doj',this.value)"/>
                       </td>
                       <td class="fd-entity-cell fd-bold" style="width:60px;text-align:center;">
-                        <input class="fd-input fd-bold" style="text-align:center;color:#dc2626;font-weight:800;font-size:13.5px;" value="${e.vintage || ''}" placeholder="Yrs" onchange="fdUpdateEntityInfo(${eIdx},'vintage',this.value)"/>
+                        <input class="fd-input fd-bold" style="text-align:center;color:#dc2626;font-weight:800;font-size:13.5px;" value="${e.vintage || ''}" placeholder="${isSalaried ? 'Exp' : 'Yrs'}" onchange="fdUpdateEntityInfo(${eIdx},'vintage',this.value)"/>
                       </td>
                     `).join('')}
                   </tr>
 
                   <!-- Row 4: Business/Employer Name -->
                   <tr>
-                    <td class="fd-row-lbl">Business/Employer Name</td>
+                    <td class="fd-row-lbl">${isSalaried ? 'Employer / Company Name' : 'Business/Employer Name'}</td>
                     ${entities.map((e, eIdx) => `
                       <td colspan="3" class="fd-entity-cell">
-                        <input class="fd-input" style="text-align:center;" value="${e.employer || ''}" placeholder="Employer / Firm Name" onchange="fdUpdateEntityInfo(${eIdx},'employer',this.value)"/>
+                        <input class="fd-input" style="text-align:center;" value="${e.employer || ''}" placeholder="${isSalaried ? 'Employer / Company Name' : 'Employer / Firm Name'}" onchange="fdUpdateEntityInfo(${eIdx},'employer',this.value)"/>
                       </td>
                     `).join('')}
                   </tr>
@@ -11029,140 +12193,142 @@
                     `).join('')}
                   </tr>
 
-                  <!-- Row 6: Business Address -->
+                  <!-- Row 6: Office / Business Address -->
                   <tr>
-                    <td class="fd-row-lbl">Business Address</td>
+                    <td class="fd-row-lbl">${isSalaried ? 'Office Address' : 'Business Address'}</td>
                     ${entities.map((e, eIdx) => `
                       <td colspan="3" class="fd-entity-cell">
-                        <input class="fd-input" style="text-align:center;" value="${e.businessAddress || ''}" placeholder="Address" onchange="fdUpdateEntityInfo(${eIdx},'businessAddress',this.value)"/>
+                        <input class="fd-input" style="text-align:center;" value="${e.businessAddress || ''}" placeholder="${isSalaried ? 'Office / Employer Address' : 'Address'}" onchange="fdUpdateEntityInfo(${eIdx},'businessAddress',this.value)"/>
                       </td>
                     `).join('')}
                   </tr>
 
-                  <!-- Row 7: ITR/Salary DATE -->
+                  <!-- Row 7: ITR / Salary DATE -->
                   <tr class="fd-itr-row">
-                    <td class="fd-row-lbl" style="background:#bfdbfe !important;color:#1e3a5f !important;font-weight:700;">ITR/Salary DATE</td>
+                    <td class="fd-row-lbl" style="background:#bfdbfe !important;color:#1e3a5f !important;font-weight:700;">${isSalaried ? 'Salary / Form 16 / ITR DATE' : 'ITR/Salary DATE'}</td>
                     ${entities.map((e, eIdx) =>
-            (e.years || []).map((y, yIdx) => `
+        (e.years || []).map((y, yIdx) => `
                         <td style="text-align:center;font-weight:700;min-width:95px;">
                           <input class="fd-input fd-bold" style="text-align:center;" value="${y.date || ''}" onchange="fdUpdateYearValue(${eIdx},${yIdx},'date',this.value)"/>
                         </td>
                       `).join('')
-          ).join('')}
+      ).join('')}
                     <td class="fd-yellow-col fd-bold" style="text-align:center;background:#bfdbfe !important;color:#1e3a5f !important;font-weight:700;">Consider Income</td>
                     <td class="fd-yellow-col fd-bold" style="text-align:center;background:#bfdbfe !important;color:#1e3a5f !important;font-weight:700;">Average of 2yr</td>
                   </tr>
                 </thead>
                 <tbody>
-                  <!-- Financial Row: Turnover -->
+                  ${!isSalaried ? `
+                  <!-- Financial Row: Turnover (Business only) -->
                   <tr>
                     <td class="fd-row-lbl">Turnover</td>
                     ${entities.map((e, eIdx) =>
-            (e.years || []).map((y, yIdx) => `
+        (e.years || []).map((y, yIdx) => `
                         <td class="fd-num-input">
                           <input class="fd-input fd-num-input" value="${y.turnover ? y.turnover : ''}" placeholder="-" oninput="fdUpdateYearValue(${eIdx},${yIdx},'turnover',this.value)"/>
                         </td>
                       `).join('')
-          ).join('')}
+      ).join('')}
                     <td class="fd-yellow-col">${fdFormatNum(turnoverTot.considerSum)}</td>
                     <td class="fd-yellow-col">${fdFormatNum(turnoverTot.avg2yr)}</td>
-                  </tr>
+                  </tr>` : ''}
 
                   <!-- Financial Row: Net Business/salary income -->
                   <tr>
-                    <td class="fd-row-lbl">Net Business/salary income</td>
+                    <td class="fd-row-lbl">${isSalaried ? 'Net Salary Income (Monthly In-Hand)' : 'Net Business/salary income'}</td>
                     ${entities.map((e, eIdx) =>
-            (e.years || []).map((y, yIdx) => {
-              const isNeg = y.netIncome < 0;
-              return `
+        (e.years || []).map((y, yIdx) => {
+          const isNeg = y.netIncome < 0;
+          return `
                         <td class="fd-num-input ${isNeg ? 'fd-negative' : ''}">
                           <input class="fd-input fd-num-input ${isNeg ? 'fd-negative' : ''}" value="${y.netIncome ? y.netIncome : ''}" placeholder="-" oninput="fdUpdateYearValue(${eIdx},${yIdx},'netIncome',this.value)"/>
                         </td>`;
-            }).join('')
-          ).join('')}
+        }).join('')
+      ).join('')}
                     <td class="fd-yellow-col ${netTot.considerSum < 0 ? 'fd-negative' : ''}">${fdFormatNum(netTot.considerSum)}</td>
                     <td class="fd-yellow-col ${netTot.avg2yr < 0 ? 'fd-negative' : ''}">${fdFormatNum(netTot.avg2yr)}</td>
                   </tr>
 
-                  <!-- Financial Row: Depreciation -->
+                  ${!isSalaried ? `
+                  <!-- Financial Row: Depreciation (Business only) -->
                   <tr>
                     <td class="fd-row-lbl">Depreciation</td>
                     ${entities.map((e, eIdx) =>
-            (e.years || []).map((y, yIdx) => `
+        (e.years || []).map((y, yIdx) => `
                         <td class="fd-num-input">
                           <input class="fd-input fd-num-input" value="${y.depreciation ? y.depreciation : ''}" placeholder="-" oninput="fdUpdateYearValue(${eIdx},${yIdx},'depreciation',this.value)"/>
                         </td>
                       `).join('')
-          ).join('')}
+      ).join('')}
                     <td class="fd-yellow-col">${fdFormatNum(deprTot.considerSum)}</td>
                     <td class="fd-yellow-col">${fdFormatNum(deprTot.avg2yr)}</td>
                   </tr>
 
-                  <!-- Financial Row: Interest paid to bank/ partner -->
+                  <!-- Financial Row: Interest paid to bank/ partner (Business only) -->
                   <tr>
                     <td class="fd-row-lbl">Interest paid to bank/ partner</td>
                     ${entities.map((e, eIdx) =>
-            (e.years || []).map((y, yIdx) => `
+        (e.years || []).map((y, yIdx) => `
                         <td class="fd-num-input">
                           <input class="fd-input fd-num-input" value="${y.interest ? y.interest : ''}" placeholder="-" oninput="fdUpdateYearValue(${eIdx},${yIdx},'interest',this.value)"/>
                         </td>
                       `).join('')
-          ).join('')}
+      ).join('')}
                     <td class="fd-yellow-col">${fdFormatNum(intTot.considerSum)}</td>
                     <td class="fd-yellow-col">${fdFormatNum(intTot.avg2yr)}</td>
-                  </tr>
+                  </tr>` : ''}
 
                   <!-- Financial Row: Rent Received -->
                   <tr>
                     <td class="fd-row-lbl">Rent Received</td>
                     ${entities.map((e, eIdx) =>
-            (e.years || []).map((y, yIdx) => `
+        (e.years || []).map((y, yIdx) => `
                         <td class="fd-num-input">
                           <input class="fd-input fd-num-input" value="${y.rent ? y.rent : ''}" placeholder="-" oninput="fdUpdateYearValue(${eIdx},${yIdx},'rent',this.value)"/>
                         </td>
                       `).join('')
-          ).join('')}
+      ).join('')}
                     <td class="fd-yellow-col">${fdFormatNum(rentTot.considerSum)}</td>
                     <td class="fd-yellow-col">${fdFormatNum(rentTot.avg2yr)}</td>
                   </tr>
 
                   <!-- Financial Row: Additional income / Remuneration -->
                   <tr>
-                    <td class="fd-row-lbl">Additional income / Remuneration</td>
+                    <td class="fd-row-lbl">${isSalaried ? 'Bonus / Other Income' : 'Additional income / Remuneration'}</td>
                     ${entities.map((e, eIdx) =>
-            (e.years || []).map((y, yIdx) => `
+        (e.years || []).map((y, yIdx) => `
                         <td class="fd-num-input">
                           <input class="fd-input fd-num-input" value="${y.addIncome ? y.addIncome : ''}" placeholder="-" oninput="fdUpdateYearValue(${eIdx},${yIdx},'addIncome',this.value)"/>
                         </td>
                       `).join('')
-          ).join('')}
+      ).join('')}
                     <td class="fd-yellow-col">${fdFormatNum(addIncTot.considerSum)}</td>
                     <td class="fd-yellow-col">${fdFormatNum(addIncTot.avg2yr)}</td>
                   </tr>
 
                   <!-- Financial Row: Tax PAID -->
                   <tr>
-                    <td class="fd-row-lbl">Tax PAID</td>
+                    <td class="fd-row-lbl">${isSalaried ? 'Tax / TDS Paid' : 'Tax PAID'}</td>
                     ${entities.map((e, eIdx) =>
-            (e.years || []).map((y, yIdx) => `
+        (e.years || []).map((y, yIdx) => `
                         <td class="fd-num-input">
                           <input class="fd-input fd-num-input" value="${y.taxPaid ? y.taxPaid : ''}" placeholder="-" oninput="fdUpdateYearValue(${eIdx},${yIdx},'taxPaid',this.value)"/>
                         </td>
                       `).join('')
-          ).join('')}
+      ).join('')}
                     <td class="fd-yellow-col">${fdFormatNum(taxTot.considerSum)}</td>
                     <td class="fd-yellow-col">${fdFormatNum(taxTot.avg2yr)}</td>
                   </tr>
 
                   <!-- Summary Subtotal: Total Considered Cashflow -->
                   <tr class="fd-subtotal-row">
-                    <td class="fd-row-lbl">Gross Cashflow Subtotal</td>
+                    <td class="fd-row-lbl">${isSalaried ? 'Net Annual Income Subtotal' : 'Gross Cashflow Subtotal'}</td>
                     ${entities.map((e, eIdx) =>
-            (e.years || []).map((y, yIdx) => {
-              const cf = (y.netIncome || 0) + (y.depreciation || 0) + (y.interest || 0) + (y.rent || 0) + (y.addIncome || 0) - (y.taxPaid || 0);
-              return `<td class="fd-num-input fd-bold">${fdFormatNum(cf)}</td>`;
-            }).join('')
-          ).join('')}
+        (e.years || []).map((y, yIdx) => {
+          const cf = (y.netIncome || 0) + (y.depreciation || 0) + (y.interest || 0) + (y.rent || 0) + (y.addIncome || 0) - (y.taxPaid || 0);
+          return `<td class="fd-num-input fd-bold">${fdFormatNum(cf)}</td>`;
+        }).join('')
+      ).join('')}
                     <td class="fd-yellow-col fd-bold">${fdFormatNum(consideredCashflow)}</td>
                     <td class="fd-yellow-col fd-bold">${fdFormatNum(avg2yrCashflow)}</td>
                   </tr>
@@ -11171,7 +12337,8 @@
             </div>
           </div>
 
-          <!-- RIGHT CARD: Monthly GST Turnover Analysis -->
+          ${!isSalaried ? `
+          <!-- RIGHT CARD: Monthly GST Turnover Analysis (Business Only) -->
           <div style="display:flex;flex-direction:column;min-width:0;">
             <div style="font-family:var(--font-display);font-weight:700;font-size:15px;margin-bottom:8px;padding:10px 14px;background:linear-gradient(135deg, #047857 0%, #065f46 100%);color:#ffffff;border-radius:8px;display:flex;align-items:center;justify-content:space-between;box-shadow:0 2px 4px rgba(0,0,0,0.06);gap:8px;flex-wrap:wrap;">
               <div style="display:flex;align-items:center;gap:6px;">
@@ -11191,75 +12358,55 @@
             </div>
 
             <!-- GST Matrix Container -->
-            <div class="fd-matrix-container" style="background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:12px;box-shadow:0 2px 6px rgba(0,0,0,0.04);">
-              <!-- Top Firm Info -->
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;background:#f8fafc;padding:8px 10px;border-radius:6px;border:1px solid #e2e8f0;">
-                <div>
-                  <label style="display:block;font-size:10.5px;font-weight:700;color:#475569;margin-bottom:2px;">Firm Name</label>
-                  <input class="fd-input fd-bold" style="padding:4px 6px;font-size:11.5px;color:#1e3a5f;background:#fff;border:1px solid #cbd5e1;border-radius:4px;" value="${escapeHtml(curGst.firmName || '')}" placeholder="Firm Name" onchange="fdUpdateGstField('firmName', this.value)"/>
-                </div>
-                <div>
-                  <label style="display:block;font-size:10.5px;font-weight:700;color:#475569;margin-bottom:2px;">GSTIN Number</label>
-                  <input class="fd-input" style="padding:4px 6px;font-size:11.5px;font-family:var(--font-mono);text-transform:uppercase;color:#1e3a5f;background:#fff;border:1px solid #cbd5e1;border-radius:4px;" value="${escapeHtml(curGst.gstin || '')}" placeholder="27AAAAA0000A1Z5" onchange="fdUpdateGstField('gstin', this.value)"/>
-                </div>
-              </div>
-
-              <!-- Monthly Breakdown Table -->
-              <table style="width:100%;border-collapse:collapse;border-spacing:0;font-family:var(--font-body);font-size:12px;border:1px solid #cbd5e1;border-radius:6px;overflow:hidden;">
-                <thead>
-                  <tr style="background:#b4c6e7;color:#1f3864;">
-                    <th style="background:#b4c6e7;color:#1f3864;font-weight:800;font-size:11px;padding:5px 6px;border-right:1px solid #94a3b8;border-bottom:1px solid #94a3b8;width:70px;text-align:center;">
-                      Month
-                    </th>
-                    <th style="background:#94a3b8;color:#0f172a;font-weight:800;font-size:11px;padding:2px 4px;border-right:1px solid #64748b;border-bottom:1px solid #64748b;text-align:center;">
-                      <input class="fd-input fd-bold" style="text-align:center;padding:1px;font-size:11px;color:#0f172a;background:transparent;" value="${escapeHtml(curGst.fy1 || '21-22')}" onchange="fdUpdateGstField('fy1', this.value)"/>
-                    </th>
-                    <th style="background:#94a3b8;color:#0f172a;font-weight:800;font-size:11px;padding:2px 4px;border-bottom:1px solid #64748b;text-align:center;">
-                      <input class="fd-input fd-bold" style="text-align:center;padding:1px;font-size:11px;color:#0f172a;background:transparent;" value="${escapeHtml(curGst.fy2 || '22-23')}" onchange="fdUpdateGstField('fy2', this.value)"/>
-                    </th>
-                  </tr>
-                </thead>
+            <div class="fd-matrix-container" style="background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:12px;box-shadow:0 2px 6px rgba(0,0,0,0.04);overflow-x:auto;">
+              <!-- Horizontal GST Table: Firm Name / GST Number / Month header / FY rows -->
+              <table style="width:100%;border-collapse:collapse;border-spacing:0;font-family:var(--font-body);font-size:12px;border:1px solid #cbd5e1;white-space:nowrap;">
                 <tbody>
-                  ${monthNames.map((mName, mIdx) => {
-                    const mData = curGst.months && curGst.months[mIdx] ? curGst.months[mIdx] : { month: mName, fy1: 0, fy2: 0 };
-                    const v1 = mData.fy1;
-                    const v2 = mData.fy2;
-                    return `
-                    <tr>
-                      <td style="background:#f1f5f9;color:#334155;font-weight:700;font-size:11.5px;padding:3px 6px;border-right:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;text-align:center;">
-                        ${mName}
-                      </td>
-                      <td style="background:#ffffff;padding:0;border-right:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;">
-                        <input type="text" inputmode="numeric" class="fd-input fd-num-input" style="padding:2px 6px;font-size:11.5px;height:24px;font-weight:600;border:none;border-radius:0;text-align:right;"
-                          value="${v1 ? toIndianCommas(v1) : ''}" placeholder="-"
-                          oninput="this.value=toIndianCommas(this.value); fdUpdateGstMonth(${mIdx},'fy1',this.value.replace(/,/g,''),true);"
-                          onchange="fdUpdateGstMonth(${mIdx},'fy1',this.value.replace(/,/g,''),false);"/>
-                      </td>
-                      <td style="background:#ffffff;padding:0;border-bottom:1px solid #e2e8f0;">
-                        <input type="text" inputmode="numeric" class="fd-input fd-num-input" style="padding:2px 6px;font-size:11.5px;height:24px;font-weight:600;border:none;border-radius:0;text-align:right;"
-                          value="${v2 ? toIndianCommas(v2) : ''}" placeholder="-"
-                          oninput="this.value=toIndianCommas(this.value); fdUpdateGstMonth(${mIdx},'fy2',this.value.replace(/,/g,''),true);"
-                          onchange="fdUpdateGstMonth(${mIdx},'fy2',this.value.replace(/,/g,''),false);"/>
-                      </td>
-                    </tr>`;
-                  }).join('')}
-                  <tr style="background:#fef08a;font-weight:800;">
-                    <td style="background:#b4c6e7;color:#1f3864;font-weight:800;font-size:11.5px;padding:5px 6px;border-right:1px solid #94a3b8;text-align:center;">
-                      Total
-                    </td>
-                    <td id="fd-gst-total-fy1" style="background:#fef08a;color:#854d0e;font-weight:800;font-size:12px;padding:5px 8px;border-right:1px solid #facc15;text-align:right;font-family:var(--font-mono);position:relative;">
-                      <span style="position:absolute;top:0;left:0;width:0;height:0;border-top:6px solid #16a34a;border-right:6px solid transparent;"></span>
-                      ${gstTotals.totFy1 > 0 ? fdFormatNum(gstTotals.totFy1) : '-'}
-                    </td>
-                    <td id="fd-gst-total-fy2" style="background:#fef08a;color:#854d0e;font-weight:800;font-size:12px;padding:5px 8px;text-align:right;font-family:var(--font-mono);position:relative;">
-                      <span style="position:absolute;top:0;left:0;width:0;height:0;border-top:6px solid #16a34a;border-right:6px solid transparent;"></span>
-                      ${gstTotals.totFy2 > 0 ? fdFormatNum(gstTotals.totFy2) : '-'}
+                  <tr>
+                    <td style="background:#b4c6e7;color:#1f3864;font-weight:800;font-size:11.5px;padding:5px 10px;border-right:1px solid #94a3b8;border-bottom:1px solid #94a3b8;width:110px;">Firm Name</td>
+                    <td colspan="${monthNames.length + 1}" style="background:#fff;padding:2px 6px;border-bottom:1px solid #e2e8f0;">
+                      <input class="fd-input fd-bold" style="padding:4px 6px;font-size:12px;color:#1e3a5f;background:#fff;border:none;" value="${escapeHtml(curGst.firmName || '')}" placeholder="Firm Name" onchange="fdUpdateGstField('firmName', this.value)"/>
                     </td>
                   </tr>
+                  <tr>
+                    <td style="background:#b4c6e7;color:#1f3864;font-weight:800;font-size:11.5px;padding:5px 10px;border-right:1px solid #94a3b8;border-bottom:1px solid #94a3b8;">GST Number</td>
+                    <td colspan="${monthNames.length + 1}" style="background:#fff;padding:2px 6px;border-bottom:1px solid #cbd5e1;">
+                      <input class="fd-input" style="padding:4px 6px;font-size:12px;font-family:var(--font-mono);text-transform:uppercase;color:#1e3a5f;background:#fff;border:none;" value="${escapeHtml(curGst.gstin || '')}" placeholder="27AAAAA0000A1Z5" onchange="fdUpdateGstField('gstin', this.value)"/>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="background:#b4c6e7;color:#1f3864;font-weight:800;font-size:11.5px;padding:5px 10px;border-right:1px solid #94a3b8;border-bottom:1px solid #94a3b8;">Month</td>
+                    ${monthNames.map(mName => `
+                      <td style="background:#94a3b8;color:#0f172a;font-weight:800;font-size:11px;padding:5px 6px;border-right:1px solid #64748b;border-bottom:1px solid #64748b;text-align:center;min-width:80px;">${mName}</td>
+                    `).join('')}
+                    <td style="background:#fef08a;color:#854d0e;font-weight:800;font-size:11px;padding:5px 6px;border-bottom:1px solid #facc15;text-align:center;min-width:100px;">Total</td>
+                  </tr>
+                  ${['fy1', 'fy2'].map((fyKey, fIdx) => `
+                  <tr>
+                    <td style="background:#f1f5f9;padding:2px 4px;border-right:1px solid #cbd5e1;border-bottom:1px solid #e2e8f0;">
+                      <input class="fd-input fd-bold" style="text-align:center;padding:2px;font-size:11.5px;color:#0f172a;background:transparent;" value="${escapeHtml(curGst[fyKey] || (fIdx === 0 ? '21-22' : '22-23'))}" onchange="fdUpdateGstField('${fyKey}', this.value)"/>
+                    </td>
+                    ${monthNames.map((mName, mIdx) => {
+        const mData = curGst.months && curGst.months[mIdx] ? curGst.months[mIdx] : { month: mName, fy1: 0, fy2: 0 };
+        const v = mData[fyKey];
+        return `
+                    <td style="background:#ffffff;padding:0;border-right:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;">
+                      <input type="text" inputmode="numeric" class="fd-input fd-num-input" style="padding:2px 6px;font-size:11.5px;height:26px;font-weight:600;border:none;border-radius:0;text-align:right;"
+                        value="${v ? toIndianCommas(v) : ''}" placeholder="-"
+                        oninput="this.value=toIndianCommas(this.value); fdUpdateGstMonth(${mIdx},'${fyKey}',this.value.replace(/,/g,''),true);"
+                        onchange="fdUpdateGstMonth(${mIdx},'${fyKey}',this.value.replace(/,/g,''),false);"/>
+                    </td>`;
+      }).join('')}
+                    <td id="fd-gst-total-${fyKey}" style="background:#fef08a;color:#854d0e;font-weight:800;font-size:12px;padding:5px 8px;border-bottom:1px solid #facc15;text-align:right;font-family:var(--font-mono);position:relative;">
+                      <span style="position:absolute;top:0;left:0;width:0;height:0;border-top:6px solid #16a34a;border-right:6px solid transparent;"></span>
+                      ${(fyKey === 'fy1' ? gstTotals.totFy1 : gstTotals.totFy2) > 0 ? fdFormatNum(fyKey === 'fy1' ? gstTotals.totFy1 : gstTotals.totFy2) : '-'}
+                    </td>
+                  </tr>`).join('')}
                 </tbody>
               </table>
             </div>
           </div>
+          ` : ''}
 
         </div>
 
@@ -11693,24 +12840,6 @@
         state.admin = null;
         state.view = 'admin-login';
       }
-      try {
-        const appLocal = localStorage.getItem('sf_applications_local');
-        if (appLocal && (appLocal.includes('Padiya') || appLocal.includes('Skyfinserv001') || appLocal.includes('sachin01') || appLocal.includes('Sachinkhanande01'))) {
-          localStorage.removeItem('sf_applications_local');
-        }
-        const dmLocal = localStorage.getItem('sf_dm_records_local');
-        if (dmLocal && (dmLocal.includes('Padiya') || dmLocal.includes('Skyfinserv001') || dmLocal.includes('Maruti01') || dmLocal.includes('sachin01'))) {
-          localStorage.removeItem('sf_dm_records_local');
-        }
-        const fdLocal = localStorage.getItem('sf_fd_datasheet_local');
-        if (fdLocal && (fdLocal.includes('Padiya') || fdLocal.includes('Padia') || fdLocal.includes('Govind'))) {
-          localStorage.removeItem('sf_fd_datasheet_local');
-        }
-        const fdStandalone = localStorage.getItem('sf_fd_standalone');
-        if (fdStandalone && (fdStandalone.includes('Padiya') || fdStandalone.includes('Padia') || fdStandalone.includes('Govind'))) {
-          localStorage.removeItem('sf_fd_standalone');
-        }
-      } catch (e) { }
 
       try {
         const sRes = await fetch('/api/settings');
@@ -11723,6 +12852,13 @@
       await loadApplications();
       await loadDmRecords();
       await loadFdDatasheet();
+      const allInitApps = getAllKnownApplications();
+      if (!state.fdData.selectedAppId && allInitApps.length > 0) {
+        state.fdData.selectedAppId = allInitApps[0].appNo || allInitApps[0].id;
+      }
+      if (state.fdData.selectedAppId) {
+        try { fdFetchApplicationData(state.fdData.selectedAppId); } catch (_) { }
+      }
       await loadUsersList();
       render();
     })();

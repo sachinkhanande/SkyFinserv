@@ -3,10 +3,24 @@ const path = require('path');
 const fs = require('fs');
 const { startServer } = require('./server');
 
+// Prevent multiple application instances
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+  process.exit(0);
+}
+
 let mainWindow;
 let serverInstance;
 
 const PORT = process.env.PORT || 3000;
+
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+});
 
 async function createWindow() {
   let boundPort = PORT;
@@ -81,7 +95,7 @@ async function createWindow() {
               type: 'info',
               title: 'SkyFinserv Desktop',
               message: 'SkyFinserv — Loan Application Portal',
-              detail: 'Desktop Application v1.0.2\nRunning natively on Windows.',
+              detail: 'Desktop Application v1.0.3\nRunning natively on Windows.',
             });
           },
         },
@@ -203,6 +217,14 @@ app.on('window-all-closed', () => {
       serverInstance.close();
     }
     app.quit();
+  }
+});
+
+app.on('before-quit', () => {
+  if (serverInstance && serverInstance.close) {
+    try {
+      serverInstance.close();
+    } catch (_) {}
   }
 });
 

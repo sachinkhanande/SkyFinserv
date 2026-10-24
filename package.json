@@ -1,6 +1,6 @@
 {
   "name": "skyfinserv",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "SkyFinserv Loan Application Portal",
   "author": "SkyFinserv",
   "main": "main.js",
