@@ -425,7 +425,13 @@
           calculations.</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <select id="standalone-fd-app-picker" style="padding:6px 10px;border-radius:6px;border:1.5px solid var(--line);font-size:12px;font-weight:700;color:var(--navy);background:#fff;max-width:240px;" onchange="if(this.value) fetchLoanApplicationStandalone(this.value)">
+        <div id="standalone-fd-type-toggle" style="display:inline-flex;align-items:center;background:#e2e8f0;border-radius:6px;padding:2px;gap:2px;">
+          <button type="button" id="btn-fd-type-biz" class="btn btn-ghost" style="padding:5px 10px;font-size:12px;font-weight:700;border-radius:4px;" onclick="setStandaloneBorrowerType('Business')">🏢 Business</button>
+          <button type="button" id="btn-fd-type-sal" class="btn btn-ghost" style="padding:5px 10px;font-size:12px;font-weight:700;border-radius:4px;" onclick="setStandaloneBorrowerType('Salaried')">💼 Salaried</button>
+        </div>
+        <select id="standalone-fd-app-picker"
+          style="padding:6px 10px;border-radius:6px;border:1.5px solid var(--line);font-size:12px;font-weight:700;color:var(--navy);background:#fff;max-width:240px;"
+          onchange="fetchLoanApplicationStandalone(this.value)">
           <option value="">-- Link Loan Application --</option>
         </select>
         <button class="btn btn-ghost" onclick="fdResetPreset()">⚡ Reset Matrix</button>
@@ -883,10 +889,10 @@
               </thead>
               <tbody>
                 ${monthNames.map((mName, mIdx) => {
-                  const mData = curGst.months && curGst.months[mIdx] ? curGst.months[mIdx] : { month: mName, fy1: 0, fy2: 0 };
-                  const v1 = mData.fy1;
-                  const v2 = mData.fy2;
-                  return `
+        const mData = curGst.months && curGst.months[mIdx] ? curGst.months[mIdx] : { month: mName, fy1: 0, fy2: 0 };
+        const v1 = mData.fy1;
+        const v2 = mData.fy2;
+        return `
                   <tr>
                     <td style="background:#b4c6e7;color:#1f3864;font-weight:800;font-size:11px;padding:1px 4px;border-right:1px solid #000;border-bottom:1px solid #000;text-align:center;">
                       ${mName}
@@ -904,7 +910,7 @@
                         onchange="fdUpdateGstMonth(${mIdx},'fy2',this.value.replace(/,/g,''),false);"/>
                     </td>
                   </tr>`;
-                }).join('')}
+      }).join('')}
                 <tr style="background:#fef08a;">
                   <td style="background:#b4c6e7;color:#1f3864;font-weight:800;font-size:11.5px;padding:2px 4px;border-right:1px solid #000;text-align:center;">
                     Total
@@ -1604,7 +1610,7 @@
           if (d && d.success) {
             console.log('Saved datasheet to configured folder:', d.filePath);
           }
-        }).catch(() => {});
+        }).catch(() => { });
       } catch (_) { }
 
       XLSX.writeFile(wb, fileName);
@@ -1961,7 +1967,7 @@
     async function loadApplicationsDropdownStandalone() {
       const picker = document.getElementById('standalone-fd-app-picker');
       if (!picker) return;
-      
+
       let apps = [];
       try {
         const res = await fetch('/applications');
@@ -1984,7 +1990,7 @@
           });
           apps = Array.from(map.values());
         }
-      } catch (e) {}
+      } catch (e) { }
 
       standaloneAppsList = apps;
       const curVal = picker.value;
@@ -2001,28 +2007,52 @@
       if (curVal) picker.value = curVal;
     }
 
+    function setStandaloneBorrowerType(type) {
+      fdData.borrowerType = type === 'Salaried' ? 'Salaried' : 'Business';
+      localStorage.setItem('sf_fd_standalone', JSON.stringify(fdData));
+      syncStandaloneTypeToggleUI();
+      render();
+    }
+    window.setStandaloneBorrowerType = setStandaloneBorrowerType;
+
+    function syncStandaloneTypeToggleUI() {
+      const isSal = fdData && fdData.borrowerType === 'Salaried';
+      const btnBiz = document.getElementById('btn-fd-type-biz');
+      const btnSal = document.getElementById('btn-fd-type-sal');
+      if (btnBiz) {
+        btnBiz.style.background = !isSal ? '#2563eb' : 'transparent';
+        btnBiz.style.color = !isSal ? '#fff' : '#0f172a';
+      }
+      if (btnSal) {
+        btnSal.style.background = isSal ? '#2563eb' : 'transparent';
+        btnSal.style.color = isSal ? '#fff' : '#0f172a';
+      }
+    }
+
     function fetchLoanApplicationStandalone(explicitId) {
       const picker = document.getElementById('standalone-fd-app-picker');
-      const appId = explicitId || (picker ? picker.value : '');
+      const appId = explicitId !== undefined ? explicitId : (picker ? picker.value : '');
       if (!appId) {
-        alert('Please select an application to fetch.');
+        fdData.selectedAppId = '';
+        localStorage.setItem('sf_fd_standalone', JSON.stringify(fdData));
+        render();
         return;
       }
       const q = String(appId).toLowerCase().trim();
-      let app = standaloneAppsList.find(a => 
-        (a.appNo && String(a.appNo).toLowerCase() === q) || 
+      let app = standaloneAppsList.find(a =>
+        (a.appNo && String(a.appNo).toLowerCase() === q) ||
         (a.id && String(a.id).toLowerCase() === q) ||
         (a.app_no && String(a.app_no).toLowerCase() === q)
       );
       if (!app) {
         try {
           const loc = JSON.parse(localStorage.getItem('sf_applications_local') || '[]');
-          app = loc.find(a => 
-            (a.appNo && String(a.appNo).toLowerCase() === q) || 
+          app = loc.find(a =>
+            (a.appNo && String(a.appNo).toLowerCase() === q) ||
             (a.id && String(a.id).toLowerCase() === q) ||
             (a.app_no && String(a.app_no).toLowerCase() === q)
           );
-        } catch (_) {}
+        } catch (_) { }
       }
       if (!app) {
         alert(`Application "${appId}" not found in local or server records.`);
@@ -2154,6 +2184,7 @@
     // Auto-load applications when document is ready
     window.addEventListener('DOMContentLoaded', () => {
       loadApplicationsDropdownStandalone();
+      syncStandaloneTypeToggleUI();
       render();
     });
   </script>

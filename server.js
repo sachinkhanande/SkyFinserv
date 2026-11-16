@@ -31,13 +31,19 @@ app.use((req, res, next) => {
 // Helper to safely parse comma-formatted numeric strings (e.g. 25,00,000 -> 2500000)
 const cleanNum = v => (v !== undefined && v !== null && v !== '') ? (Number(String(v).replace(/,/g, '').trim()) || null) : null;
 
-// ─── Encryption helpers (AES-256-GCM for Aadhaar) ───────────────────────────
-const ENC_KEY = (process.env.ENCRYPTION_KEY || 'skyfinserv_dev_key_32bytes_paddd!').slice(0, 32);
+// Safe integer ID parser for mixed INT / VARCHAR MySQL 8 prepared-statement lookups
+const asIntId = (v) => (/^\d+$/.test(String(v ?? '').trim()) ? Number(String(v).trim()) : -1);
+
+// ─── Encryption helpers (AES-256-GCM for Aadhaar — always derives valid 32-byte key) ─
+const RAW_ENC_SECRET = String(process.env.ENCRYPTION_KEY || 'skyfinserv_dev_key_32bytes_paddd!');
+const ENC_KEY_BUF = Buffer.byteLength(RAW_ENC_SECRET, 'utf8') === 32
+  ? Buffer.from(RAW_ENC_SECRET, 'utf8')
+  : crypto.createHash('sha256').update(RAW_ENC_SECRET, 'utf8').digest();
 
 function encrypt(text) {
   if (!text) return '';
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(ENC_KEY), iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', ENC_KEY_BUF, iv);
   const enc = Buffer.concat([cipher.update(String(text), 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return iv.toString('hex') + ':' + tag.toString('hex') + ':' + enc.toString('hex');
@@ -47,7 +53,7 @@ function decrypt(ciphertext) {
   if (!ciphertext || !ciphertext.includes(':')) return ciphertext || '';
   try {
     const [ivHex, tagHex, encHex] = ciphertext.split(':');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', Buffer.from(ENC_KEY), Buffer.from(ivHex, 'hex'));
+    const decipher = crypto.createDecipheriv('aes-256-gcm', ENC_KEY_BUF, Buffer.from(ivHex, 'hex'));
     decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
     return decipher.update(Buffer.from(encHex, 'hex')) + decipher.final('utf8');
   } catch {
@@ -187,6 +193,8 @@ async function setupDatabase() {
 
       employer_name         VARCHAR(150),
       office_address        TEXT,
+      office_city           VARCHAR(100),
+      office_state          VARCHAR(100),
       designation           VARCHAR(100),
       emp_vintage           VARCHAR(50),
       emp_distance          VARCHAR(50),
@@ -196,6 +204,8 @@ async function setupDatabase() {
       business_name         VARCHAR(150),
       business_type         VARCHAR(100),
       business_address      TEXT,
+      business_city         VARCHAR(100),
+      business_state        VARCHAR(100),
       business_vintage      VARCHAR(50),
       gst_number            VARCHAR(20),
       business_contact      VARCHAR(30),
@@ -216,6 +226,7 @@ async function setupDatabase() {
       annual_income          DECIMAL(15,2),
       gross_income           DECIMAL(15,2),
       net_income             DECIMAL(15,2),
+      incentive              DECIMAL(15,2),
       other_income           DECIMAL(15,2),
       rental_income          DECIMAL(15,2),
       agri_income            DECIMAL(15,2),
@@ -409,6 +420,11 @@ async function setupDatabase() {
     `ALTER TABLE applications ADD COLUMN documents_checklist_json LONGTEXT`,
     `ALTER TABLE applications ADD COLUMN connector VARCHAR(150)`,
     `ALTER TABLE applications ADD COLUMN app_date VARCHAR(50)`,
+    `ALTER TABLE applications ADD COLUMN office_city VARCHAR(100)`,
+    `ALTER TABLE applications ADD COLUMN office_state VARCHAR(100)`,
+    `ALTER TABLE applications ADD COLUMN business_city VARCHAR(100)`,
+    `ALTER TABLE applications ADD COLUMN business_state VARCHAR(100)`,
+    `ALTER TABLE applications ADD COLUMN incentive DECIMAL(15,2)`,
     `ALTER TABLE applications MODIFY COLUMN app_no VARCHAR(100)`,
     `ALTER TABLE dm_records MODIFY COLUMN app_id VARCHAR(100)`,
   ];
@@ -447,7 +463,24 @@ async function setupDatabase() {
 }
 
 // ─── Middleware ───────────────────────────────────────────────────────────────
+const LIVE_WEB_ROOT = (() => {
+  const candidates = [
+    process.cwd(),
+    path.resolve(__dirname, '../../..'),
+    __dirname
+  ];
+  for (const dir of candidates) {
+    try {
+      if (dir && !dir.includes('app.asar') && fs.existsSync(path.join(dir, 'skyfinserv-app.html'))) {
+        return dir;
+      }
+    } catch (_) {}
+  }
+  return __dirname;
+})();
+
 app.use(express.json());
+app.use(express.static(LIVE_WEB_ROOT));
 app.use(express.static(path.join(__dirname)));   // serves skyfinserv-app.html
 
 // ─── Helper: write audit log ──────────────────────────────────────────────────
@@ -504,6 +537,8 @@ function rowToApp(r) {
     permContact: r.perm_contact,
     employerName: r.employer_name,
     officeAddress: r.office_address,
+    officeCity: r.office_city || '',
+    officeState: r.office_state || '',
     designation: r.designation,
     empVintage: r.emp_vintage,
     empDistance: r.emp_distance,
@@ -512,6 +547,8 @@ function rowToApp(r) {
     businessName: r.business_name,
     businessType: r.business_type,
     businessAddress: r.business_address,
+    businessCity: r.business_city || '',
+    businessState: r.business_state || '',
     businessVintage: r.business_vintage,
     gstNumber: r.gst_number,
     businessContact: r.business_contact,
@@ -529,11 +566,13 @@ function rowToApp(r) {
     drivingLicence: r.driving_licence || '',
     hasCoborrower: Boolean(r.has_coborrower),
     coborrower: r.coborrower_json ? JSON.parse(r.coborrower_json) : null,
+    coborrowers: r.coborrower_json ? (Array.isArray(JSON.parse(r.coborrower_json)) ? JSON.parse(r.coborrower_json) : [JSON.parse(r.coborrower_json)]) : [],
     industry: r.industry || '',
     experienceYears: r.experience_years || '',
     annualIncome: r.annual_income !== null ? Number(r.annual_income) : null,
     grossIncome: r.gross_income !== null ? Number(r.gross_income) : null,
     netIncome: r.net_income !== null ? Number(r.net_income) : null,
+    incentive: r.incentive !== null && r.incentive !== undefined ? Number(r.incentive) : null,
     otherIncome: r.other_income !== null ? Number(r.other_income) : null,
     rentalIncome: r.rental_income !== null ? Number(r.rental_income) : null,
     agriIncome: r.agri_income !== null ? Number(r.agri_income) : null,
@@ -574,15 +613,96 @@ app.post('/api/applications', async (req, res) => {
         curr_address, curr_city, curr_state, curr_pincode, curr_occupancy, curr_vintage, curr_contact,
         perm_address, perm_city, perm_state, perm_pincode, perm_occupancy, perm_vintage,
         perm_distance, perm_email, perm_contact,
-        employer_name, office_address, designation, emp_vintage, emp_distance, emp_email, emp_contact,
-        business_name, business_type, business_address, business_vintage, gst_number, business_contact,
+        employer_name, office_address, office_city, office_state, designation, emp_vintage, emp_distance, emp_email, emp_contact,
+        business_name, business_type, business_address, business_city, business_state, business_vintage, gst_number, business_contact,
         branch, rm_name, connector, app_date, loan_purpose, requested_amount, tenure_months,
         passport_no, voter_id, driving_licence, has_coborrower, coborrower_json,
-        industry, experience_years, annual_income, gross_income, net_income,
+        industry, experience_years, annual_income, gross_income, net_income, incentive,
         other_income, rental_income, agri_income, existing_emi, monthly_obligations,
         bank_accounts_json, existing_loans_json, property_details_json, business_details_json,
         references_json, documents_checklist_json
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON DUPLICATE KEY UPDATE
+        status = VALUES(status),
+        applicant_role = VALUES(applicant_role),
+        applicant_type = VALUES(applicant_type),
+        loan_products = VALUES(loan_products),
+        loan_sub_category = VALUES(loan_sub_category),
+        assigned_product = VALUES(assigned_product),
+        first_name = VALUES(first_name),
+        middle_name = VALUES(middle_name),
+        last_name = VALUES(last_name),
+        gender = VALUES(gender),
+        marital_status = VALUES(marital_status),
+        education = VALUES(education),
+        residency_status = VALUES(residency_status),
+        dob = VALUES(dob),
+        father_name = VALUES(father_name),
+        mothers_maiden_name = VALUES(mothers_maiden_name),
+        pan_number = VALUES(pan_number),
+        aadhaar = VALUES(aadhaar),
+        curr_address = VALUES(curr_address),
+        curr_city = VALUES(curr_city),
+        curr_state = VALUES(curr_state),
+        curr_pincode = VALUES(curr_pincode),
+        curr_occupancy = VALUES(curr_occupancy),
+        curr_vintage = VALUES(curr_vintage),
+        curr_contact = VALUES(curr_contact),
+        perm_address = VALUES(perm_address),
+        perm_city = VALUES(perm_city),
+        perm_state = VALUES(perm_state),
+        perm_pincode = VALUES(perm_pincode),
+        perm_occupancy = VALUES(perm_occupancy),
+        perm_vintage = VALUES(perm_vintage),
+        perm_distance = VALUES(perm_distance),
+        perm_email = VALUES(perm_email),
+        perm_contact = VALUES(perm_contact),
+        employer_name = VALUES(employer_name),
+        office_address = VALUES(office_address),
+        office_city = VALUES(office_city),
+        office_state = VALUES(office_state),
+        designation = VALUES(designation),
+        emp_vintage = VALUES(emp_vintage),
+        emp_distance = VALUES(emp_distance),
+        emp_email = VALUES(emp_email),
+        emp_contact = VALUES(emp_contact),
+        business_name = VALUES(business_name),
+        business_type = VALUES(business_type),
+        business_address = VALUES(business_address),
+        business_city = VALUES(business_city),
+        business_state = VALUES(business_state),
+        business_vintage = VALUES(business_vintage),
+        gst_number = VALUES(gst_number),
+        business_contact = VALUES(business_contact),
+        branch = VALUES(branch),
+        rm_name = VALUES(rm_name),
+        connector = VALUES(connector),
+        app_date = VALUES(app_date),
+        loan_purpose = VALUES(loan_purpose),
+        requested_amount = VALUES(requested_amount),
+        tenure_months = VALUES(tenure_months),
+        passport_no = VALUES(passport_no),
+        voter_id = VALUES(voter_id),
+        driving_licence = VALUES(driving_licence),
+        has_coborrower = VALUES(has_coborrower),
+        coborrower_json = VALUES(coborrower_json),
+        industry = VALUES(industry),
+        experience_years = VALUES(experience_years),
+        annual_income = VALUES(annual_income),
+        gross_income = VALUES(gross_income),
+        net_income = VALUES(net_income),
+        incentive = VALUES(incentive),
+        other_income = VALUES(other_income),
+        rental_income = VALUES(rental_income),
+        agri_income = VALUES(agri_income),
+        existing_emi = VALUES(existing_emi),
+        monthly_obligations = VALUES(monthly_obligations),
+        bank_accounts_json = VALUES(bank_accounts_json),
+        existing_loans_json = VALUES(existing_loans_json),
+        property_details_json = VALUES(property_details_json),
+        business_details_json = VALUES(business_details_json),
+        references_json = VALUES(references_json),
+        documents_checklist_json = VALUES(documents_checklist_json)`,
       [
         appNo,
         d.status || 'Submitted',
@@ -622,6 +742,8 @@ app.post('/api/applications', async (req, res) => {
         d.permContact || '',
         d.employerName || '',
         d.officeAddress || '',
+        d.officeCity || '',
+        d.officeState || '',
         d.designation || '',
         d.empVintage || '',
         d.empDistance || '',
@@ -630,6 +752,8 @@ app.post('/api/applications', async (req, res) => {
         d.businessName || '',
         d.businessType || '',
         d.businessAddress || '',
+        d.businessCity || '',
+        d.businessState || '',
         d.businessVintage || '',
         d.gstNumber || '',
         d.businessContact || '',
@@ -644,12 +768,13 @@ app.post('/api/applications', async (req, res) => {
         d.voterId || '',
         d.drivingLicence || '',
         d.hasCoborrower ? 1 : 0,
-        d.coborrower ? JSON.stringify(d.coborrower) : null,
+        (d.coborrower || d.coborrowers) ? JSON.stringify(d.coborrower || d.coborrowers) : null,
         d.industry || '',
         d.experienceYears || '',
         cleanNum(d.annualIncome),
         cleanNum(d.grossIncome),
         cleanNum(d.netIncome),
+        cleanNum(d.incentive),
         cleanNum(d.otherIncome),
         cleanNum(d.rentalIncome),
         cleanNum(d.agriIncome),
@@ -667,25 +792,40 @@ app.post('/api/applications', async (req, res) => {
     const [inserted] = await pool.execute('SELECT * FROM applications WHERE app_no = ?', [appNo]);
     const appRow = inserted[0];
 
-    // Auto-create corresponding mapped dm_records row
+    // Auto-create or update corresponding mapped dm_records row
     try {
       const payload = appRowToDmPayload(appRow, {});
-      await pool.execute(
-        `INSERT INTO dm_records (
-          month, entity, connector, applicant, employer, category,
-          bank, rm_name, product, program, credit_program, login_date,
-          applied_amount, decision_date, decision, sanction_amount,
-          disb_date, disb_amount, li, gi, pf, roi, emi, tenure,
-          pdc_amount, pdc_date, queries, app_id, noi_date, remark
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [
-          payload.month, payload.entity, payload.connector, payload.applicant, payload.employer, payload.category,
-          payload.bank, payload.rmName, payload.product, payload.program, payload.creditProgram, payload.loginDate,
-          payload.appliedAmount, payload.decisionDate, payload.decision, payload.sanctionAmount,
-          payload.disbDate, payload.disbAmount, payload.li, payload.gi, payload.pf, payload.roi, payload.emi, payload.tenure,
-          payload.pdcAmount, payload.pdcDate, payload.queries, payload.appId, payload.noiDate, payload.remark
-        ].map(v => (v !== undefined && v !== null) ? v : null)
-      );
+      const [existingDm] = await pool.execute('SELECT id FROM dm_records WHERE app_id = ? LIMIT 1', [appNo]);
+      if (existingDm && existingDm.length > 0) {
+        await pool.execute(
+          `UPDATE dm_records SET
+            applicant = ?, employer = ?, category = ?, bank = ?, rm_name = ?,
+            product = ?, connector = ?, applied_amount = ?, tenure = ?
+          WHERE id = ?`,
+          [
+            payload.applicant, payload.employer, payload.category, payload.bank, payload.rmName,
+            payload.product, payload.connector, payload.appliedAmount, payload.tenure,
+            existingDm[0].id
+          ].map(v => (v !== undefined && v !== null) ? v : null)
+        );
+      } else {
+        await pool.execute(
+          `INSERT INTO dm_records (
+            month, entity, connector, applicant, employer, category,
+            bank, rm_name, product, program, credit_program, login_date,
+            applied_amount, decision_date, decision, sanction_amount,
+            disb_date, disb_amount, li, gi, pf, roi, emi, tenure,
+            pdc_amount, pdc_date, queries, app_id, noi_date, remark
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [
+            payload.month, payload.entity, payload.connector, payload.applicant, payload.employer, payload.category,
+            payload.bank, payload.rmName, payload.product, payload.program, payload.creditProgram, payload.loginDate,
+            payload.appliedAmount, payload.decisionDate, payload.decision, payload.sanctionAmount,
+            payload.disbDate, payload.disbAmount, payload.li, payload.gi, payload.pf, payload.roi, payload.emi, payload.tenure,
+            payload.pdcAmount, payload.pdcDate, payload.queries, payload.appId, payload.noiDate, payload.remark
+          ].map(v => (v !== undefined && v !== null) ? v : null)
+        );
+      }
     } catch (dmErr) {
       console.warn('Auto-sync dm_records warn:', dmErr.message);
     }
@@ -988,9 +1128,9 @@ app.patch('/api/users/:id/permit', async (req, res) => {
 
     if (pool) {
       if (permittedVal) {
-        await pool.execute('UPDATE users SET is_permitted = 1, approved_at = CURRENT_TIMESTAMP WHERE id = ? OR user_id = ?', [targetId, targetId]);
+        await pool.execute('UPDATE users SET is_permitted = 1, approved_at = CURRENT_TIMESTAMP WHERE id = ? OR user_id = ?', [asIntId(targetId), String(targetId)]);
       } else {
-        await pool.execute('UPDATE users SET is_permitted = 0, approved_at = NULL WHERE id = ? OR user_id = ?', [targetId, targetId]);
+        await pool.execute('UPDATE users SET is_permitted = 0, approved_at = NULL WHERE id = ? OR user_id = ?', [asIntId(targetId), String(targetId)]);
       }
       await writeAudit('USER_PERMISSION_CHANGED', `User ID ${targetId} permission updated to ${permittedVal ? 'Approved' : 'Revoked'}`, req.ip, 'admin');
     }
@@ -1019,7 +1159,7 @@ app.post('/api/users/:id/reset-password', async (req, res) => {
     }
 
     if (pool) {
-      const [resUpdate] = await pool.execute('UPDATE users SET password_hash = ? WHERE id = ? OR LOWER(user_id) = LOWER(?)', [hash, targetId, targetId]);
+      const [resUpdate] = await pool.execute('UPDATE users SET password_hash = ? WHERE id = ? OR LOWER(user_id) = LOWER(?)', [hash, asIntId(targetId), String(targetId)]);
       if (resUpdate.affectedRows === 0) {
         return res.status(404).json({ error: 'User account not found.' });
       }
@@ -1046,9 +1186,9 @@ app.delete('/api/users/:id', async (req, res) => {
     }
 
     if (pool) {
-      const [uRows] = await pool.execute('SELECT user_id FROM users WHERE id = ? OR user_id = ?', [targetId, targetId]);
+      const [uRows] = await pool.execute('SELECT user_id FROM users WHERE id = ? OR user_id = ?', [asIntId(targetId), String(targetId)]);
       if (uRows.length > 0) deletedUid = uRows[0].user_id;
-      await pool.execute('DELETE FROM users WHERE id = ? OR user_id = ?', [targetId, targetId]);
+      await pool.execute('DELETE FROM users WHERE id = ? OR user_id = ?', [asIntId(targetId), String(targetId)]);
       await writeAudit('USER_DELETED', `Admin deleted user account: ${deletedUid}`, req.ip, 'admin');
     }
     res.json({ ok: true, message: `User ${deletedUid} deleted successfully.` });
@@ -1115,10 +1255,10 @@ app.delete('/api/admins/:id', async (req, res) => {
     }
 
     // Find admin for audit trail
-    const [adminRows] = await pool.execute('SELECT username FROM admins WHERE id = ? OR username = ?', [targetId, targetId]);
+    const [adminRows] = await pool.execute('SELECT username FROM admins WHERE id = ? OR username = ?', [asIntId(targetId), String(targetId)]);
     const deletedName = adminRows.length > 0 ? adminRows[0].username : targetId;
 
-    await pool.execute('DELETE FROM admins WHERE id = ? OR username = ?', [targetId, targetId]);
+    await pool.execute('DELETE FROM admins WHERE id = ? OR username = ?', [asIntId(targetId), String(targetId)]);
     await writeAudit('ADMIN_DELETED', `Deleted admin account: ${deletedName}`, req.ip, 'admin');
     res.json({ ok: true, message: `Admin "${deletedName}" deleted successfully.` });
   } catch (e) {
@@ -1183,13 +1323,23 @@ function appRowToDmPayload(app, tr = {}) {
   const fullName = [app.first_name, app.middle_name, app.last_name].filter(Boolean).join(' ').trim();
   const employer = app.employer_name || app.business_name || '';
 
-  let primaryBank = '';
+  const bankNameSet = [];
+  const addBankName = (n) => {
+    const clean = String(n || '').trim();
+    if (clean && !bankNameSet.some(x => x.toLowerCase() === clean.toLowerCase())) {
+      bankNameSet.push(clean);
+    }
+  };
+  if (app.branch) addBankName(app.branch);
   if (app.bank_accounts_json) {
     try {
       const banks = typeof app.bank_accounts_json === 'string' ? JSON.parse(app.bank_accounts_json) : app.bank_accounts_json;
-      if (Array.isArray(banks) && banks[0] && banks[0].bankName) primaryBank = banks[0].bankName;
+      if (Array.isArray(banks)) {
+        banks.forEach(b => { if (b && b.bankName) addBankName(b.bankName); });
+      }
     } catch (e) { }
   }
+  const combinedBankNames = bankNameSet.join(', ');
 
   let decision = 'LOGIN';
   if (app.status === 'Approved') decision = 'SANCTION';
@@ -1199,12 +1349,12 @@ function appRowToDmPayload(app, tr = {}) {
 
   return {
     month: tr.month || monthStr,
-    entity: tr.entity || app.branch || 'SkyFinserv',
+    entity: tr.entity || 'SkyFinserv',
     connector: tr.connector || app.connector || '',
     applicant: fullName || 'Applicant',
     employer: tr.business_employer || employer,
     category: tr.category ? tr.category : mapEmploymentCategoryToDm(app.applicant_type || app.applicantType || 'Salaried'),
-    bank: tr.bank_nbfc || primaryBank || 'TBD',
+    bank: tr.bank_nbfc || combinedBankNames || 'TBD',
     rmName: tr.rm_name || tr.sm_name || app.rm_name || '',
     product: (() => {
       let p = tr.product || app.assigned_product || app.loan_products || '';
@@ -1262,10 +1412,11 @@ app.post('/api/dm-records/sync', async (req, res) => {
             applicant = CASE WHEN applicant = 'Applicant' OR applicant = '' THEN ? ELSE applicant END,
             employer = COALESCE(NULLIF(employer, ''), ?),
             category = COALESCE(NULLIF(category, ''), ?),
+            bank = CASE WHEN ? IS NOT NULL AND ? != '' AND ? != 'TBD' THEN ? ELSE bank END,
             product = COALESCE(NULLIF(product, ''), ?),
             applied_amount = COALESCE(NULLIF(applied_amount, ''), ?)
            WHERE app_id = ?`,
-          [payload.entity, payload.connector, payload.applicant, payload.employer, payload.category, payload.product, payload.appliedAmount, appRow.app_no]
+          [payload.entity, payload.connector, payload.applicant, payload.employer, payload.category, payload.bank, payload.bank, payload.bank, payload.bank, payload.product, payload.appliedAmount, appRow.app_no]
         );
         continue;
       }
@@ -1531,17 +1682,17 @@ app.delete('/api/dm-records/:id', async (req, res) => {
     const idParam = req.params.id;
     let appId = null;
     if (pool) {
-      const [existing] = await pool.execute('SELECT app_id FROM dm_records WHERE id = ? OR app_id = ?', [idParam, idParam]);
+      const [existing] = await pool.execute('SELECT app_id FROM dm_records WHERE id = ? OR app_id = ?', [asIntId(idParam), String(idParam)]);
       if (existing && existing.length > 0 && existing[0].app_id) {
         appId = existing[0].app_id;
       }
       if (appId) {
-        await pool.execute('DELETE FROM dm_records WHERE id = ? OR app_id = ?', [idParam, appId]);
-        await pool.execute('DELETE FROM applications WHERE app_no = ? OR id = ?', [appId, appId]);
-        await pool.execute('DELETE FROM loan_tracking WHERE application_id = ? OR app_id = ?', [appId, appId]);
+        await pool.execute('DELETE FROM dm_records WHERE id = ? OR app_id = ?', [asIntId(idParam), String(appId)]);
+        await pool.execute('DELETE FROM applications WHERE app_no = ? OR id = ?', [String(appId), asIntId(appId)]);
+        await pool.execute('DELETE FROM loan_tracking WHERE application_id = ? OR app_id = ?', [asIntId(appId), String(appId)]);
         await cleanUpApplicationFiles([appId, idParam]);
       } else {
-        await pool.execute('DELETE FROM dm_records WHERE id = ?', [idParam]);
+        await pool.execute('DELETE FROM dm_records WHERE id = ? OR app_id = ?', [asIntId(idParam), String(idParam)]);
       }
     } else {
       memoryDmRecords = (memoryDmRecords || []).filter(r => String(r.id) !== String(idParam) && String(r.app_id || r.appId || '') !== String(idParam));
@@ -1568,9 +1719,12 @@ app.get('/api/financial-datasheets/export-excel', (req, res) => {
 });
 
 app.get('/api/download-manual-pdf', (req, res) => {
-  const filePath = path.join(__dirname, 'SkyFinserv_Complete_System_Manual_and_Calculations.pdf');
-  if (fs.existsSync(filePath)) {
-    res.download(filePath, 'SkyFinserv_Complete_System_Manual_and_Calculations.pdf');
+  const primary = path.join(__dirname, 'SkyFinserv_Complete_System_Manual_and_Calculations.pdf');
+  const fallback = path.join(__dirname, 'SkyFinserv_Desktop_Excel_Optimization_Dossier.pdf');
+  if (fs.existsSync(primary)) {
+    res.download(primary, 'SkyFinserv_Complete_System_Manual_and_Calculations.pdf');
+  } else if (fs.existsSync(fallback)) {
+    res.download(fallback, 'SkyFinserv_Desktop_Excel_Optimization_Dossier.pdf');
   } else {
     res.status(404).send('System Manual PDF not found');
   }
@@ -1945,7 +2099,7 @@ app.patch('/api/applications/:id/tracking', async (req, res) => {
 // GET /api/applications/:id
 app.get('/api/applications/:id', async (req, res) => {
   try {
-    const [rows] = await pool.execute('SELECT * FROM applications WHERE id = ? OR app_no = ?', [req.params.id, req.params.id]);
+    const [rows] = await pool.execute('SELECT * FROM applications WHERE id = ? OR app_no = ?', [asIntId(req.params.id), String(req.params.id)]);
     if (!rows.length) return res.status(404).json({ error: 'Not found.' });
     res.json(rowToApp(rows[0]));
   } catch (e) {
@@ -1996,6 +2150,8 @@ app.put('/api/applications/:id', async (req, res) => {
       ['perm_contact', d.permContact],
       ['employer_name', d.employerName],
       ['office_address', d.officeAddress],
+      ['office_city', d.officeCity],
+      ['office_state', d.officeState],
       ['designation', d.designation],
       ['emp_vintage', d.empVintage],
       ['emp_distance', d.empDistance],
@@ -2004,6 +2160,8 @@ app.put('/api/applications/:id', async (req, res) => {
       ['business_name', d.businessName],
       ['business_type', d.businessType],
       ['business_address', d.businessAddress],
+      ['business_city', d.businessCity],
+      ['business_state', d.businessState],
       ['business_vintage', d.businessVintage],
       ['gst_number', d.gstNumber],
       ['business_contact', d.businessContact],
@@ -2018,12 +2176,13 @@ app.put('/api/applications/:id', async (req, res) => {
       ['voter_id', d.voterId],
       ['driving_licence', d.drivingLicence],
       ['has_coborrower', d.hasCoborrower !== undefined ? (d.hasCoborrower ? 1 : 0) : undefined],
-      ['coborrower_json', d.coborrower !== undefined ? (d.coborrower ? JSON.stringify(d.coborrower) : null) : undefined],
+      ['coborrower_json', (d.coborrower !== undefined || d.coborrowers !== undefined) ? ((d.coborrower || d.coborrowers) ? JSON.stringify(d.coborrower || d.coborrowers) : null) : undefined],
       ['industry', d.industry],
       ['experience_years', d.experienceYears],
       ['annual_income', cleanNum(d.annualIncome)],
       ['gross_income', cleanNum(d.grossIncome)],
       ['net_income', cleanNum(d.netIncome)],
+      ['incentive', d.incentive !== undefined ? cleanNum(d.incentive) : undefined],
       ['other_income', cleanNum(d.otherIncome)],
       ['rental_income', cleanNum(d.rentalIncome)],
       ['agri_income', cleanNum(d.agriIncome)],
@@ -2039,13 +2198,30 @@ app.put('/api/applications/:id', async (req, res) => {
 
     const setClauses = fields.map(([col]) => `${col} = ?`).join(', ');
     const values = fields.map(([, v]) => v);
-    values.push(req.params.id, req.params.id);
+    values.push(asIntId(req.params.id), String(req.params.id));
 
     await pool.execute(`UPDATE applications SET ${setClauses} WHERE id = ? OR app_no = ?`, values);
 
-    const [updated] = await pool.execute('SELECT * FROM applications WHERE id = ? OR app_no = ?', [req.params.id, req.params.id]);
+    const [updated] = await pool.execute('SELECT * FROM applications WHERE id = ? OR app_no = ?', [asIntId(req.params.id), String(req.params.id)]);
     if (!updated.length) return res.status(404).json({ error: 'Application not found' });
     const updatedApp = rowToApp(updated[0]);
+    try {
+      const payload = appRowToDmPayload(updated[0], {});
+      const [existingDm] = await pool.execute('SELECT id FROM dm_records WHERE app_id = ? LIMIT 1', [updated[0].app_no]);
+      if (existingDm && existingDm.length > 0) {
+        await pool.execute(
+          `UPDATE dm_records SET
+            applicant = ?, employer = ?, category = ?, bank = ?, rm_name = ?,
+            product = ?, connector = ?, applied_amount = ?, tenure = ?
+          WHERE id = ?`,
+          [
+            payload.applicant, payload.employer, payload.category, payload.bank, payload.rmName,
+            payload.product, payload.connector, payload.appliedAmount, payload.tenure,
+            existingDm[0].id
+          ].map(v => (v !== undefined && v !== null) ? v : null)
+        );
+      }
+    } catch { }
     try {
       await autoArchiveApplicationToFolder(updatedApp);
     } catch { }
@@ -2062,8 +2238,8 @@ app.patch('/api/applications/:id/status', async (req, res) => {
   try {
     const { status } = req.body;
     if (!status) return res.status(400).json({ error: 'status required' });
-    await pool.execute('UPDATE applications SET status = ? WHERE id = ? OR app_no = ?', [status, req.params.id, req.params.id]);
-    const [rows] = await pool.execute('SELECT * FROM applications WHERE id = ? OR app_no = ?', [req.params.id, req.params.id]);
+    await pool.execute('UPDATE applications SET status = ? WHERE id = ? OR app_no = ?', [status, asIntId(req.params.id), String(req.params.id)]);
+    const [rows] = await pool.execute('SELECT * FROM applications WHERE id = ? OR app_no = ?', [asIntId(req.params.id), String(req.params.id)]);
     if (!rows.length) return res.status(404).json({ error: 'Application not found' });
     res.json(rowToApp(rows[0]));
   } catch (e) {
@@ -2080,7 +2256,7 @@ app.delete('/api/applications/:id', async (req, res) => {
     // Find application first
     let app = null;
     try {
-      const [rows] = await pool.execute('SELECT id, app_no FROM applications WHERE id = ? OR app_no = ?', [idOrAppNo, idOrAppNo]);
+      const [rows] = await pool.execute('SELECT id, app_no FROM applications WHERE id = ? OR app_no = ?', [asIntId(idOrAppNo), String(idOrAppNo)]);
       if (rows && rows.length) app = rows[0];
     } catch { }
 
@@ -2099,14 +2275,27 @@ app.delete('/api/applications/:id', async (req, res) => {
     // Delete from applications
     for (const t of targets) {
       try {
-        await pool.execute('DELETE FROM applications WHERE id = ? OR app_no = ?', [t, t]);
+        await pool.execute('DELETE FROM applications WHERE id = ? OR app_no = ?', [asIntId(t), String(t)]);
       } catch { }
     }
 
     // Delete from loan_tracking
     for (const t of targets) {
       try {
-        await pool.execute('DELETE FROM loan_tracking WHERE application_id = ? OR app_id = ?', [t, t]);
+        await pool.execute('DELETE FROM loan_tracking WHERE application_id = ? OR app_id = ?', [asIntId(t), String(t)]);
+      } catch { }
+    }
+
+    // Delete linked Data Manager rows by app_id
+    const dmAppTargets = Array.from(new Set([
+      String(appNo || '').trim(),
+      String(queryAppNo || '').trim(),
+      app ? String(app.app_no || '').trim() : '',
+      !app ? String(idOrAppNo || '').trim() : ''
+    ])).filter(t => t && t.length > 0 && t !== 'undefined' && t !== 'null');
+    for (const t of dmAppTargets) {
+      try {
+        await pool.execute('DELETE FROM dm_records WHERE app_id = ?', [String(t)]);
       } catch { }
     }
 
@@ -2674,11 +2863,35 @@ function parseApplicationFromExcelFile(filePath) {
       appData.permEmail = r['Permanent Email'] || '';
       appData.employerName = r['Employer / Business Name'] || '';
       appData.businessName = r['Employer / Business Name'] || '';
-      appData.branch = r['Branch'] || r['branch'] || '';
+      appData.branch = r['Bank Name'] || r['Branch'] || r['branch'] || '';
       appData.connector = r['Connector'] || r['connector'] || '';
       appData.applicantType = r['Category'] || r['Applicant Category'] || 'Business / Self-Employed';
       appData.annualIncome = r['Annual Income (₹)'] ? Number(r['Annual Income (₹)']) : null;
       appData.netIncome = r['Net Income (₹)'] ? Number(r['Net Income (₹)']) : null;
+      const parsedBanks = [];
+      for (let idx = 1; idx <= 10; idx++) {
+        const bName = r[`Bank Account #${idx} — Bank Name`];
+        const bType = r[`Bank Account #${idx} — Account Type`];
+        const bAcc = r[`Bank Account #${idx} — Account No.`];
+        const bIfsc = r[`Bank Account #${idx} — IFSC`];
+        const bBranch = r[`Bank Account #${idx} — Branch`];
+        const bYear = r[`Bank Account #${idx} — Opening Year`];
+        if (bName || bAcc || bIfsc) {
+          parsedBanks.push({
+            bankName: bName ? String(bName) : '',
+            accountType: bType ? String(bType) : 'Savings',
+            accountNumber: bAcc ? String(bAcc) : '',
+            accountNo: bAcc ? String(bAcc) : '',
+            ifsc: bIfsc ? String(bIfsc) : '',
+            branch: bBranch ? String(bBranch) : '',
+            branchName: bBranch ? String(bBranch) : '',
+            openingYear: bYear ? String(bYear) : ''
+          });
+        }
+      }
+      if (parsedBanks.length > 0) {
+        appData.bankAccounts = parsedBanks;
+      }
     }
   }
 
@@ -2693,7 +2906,7 @@ function parseApplicationFromExcelFile(filePath) {
 
       if (k === 'Application Number' && !appData.appNo) appData.appNo = v;
       if (k === 'Status' && !appData.status) appData.status = v;
-      if (k === 'Branch') appData.branch = v;
+      if (k === 'Bank Name' || k === 'Branch') appData.branch = v;
       if (k === 'Relationship Manager (RM)') appData.rmName = v;
       if (k.includes('Connector')) appData.connector = v;
       if (k === 'Applicant Category') appData.applicantType = v;
@@ -2728,6 +2941,32 @@ function parseApplicationFromExcelFile(filePath) {
     });
   }
 
+  if (wb.Sheets['Application Details'] && (!appData.bankAccounts || !appData.bankAccounts.length)) {
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets['Application Details'], { header: 1 });
+    const bankMap = {};
+    rows.forEach(row => {
+      if (!row || row.length < 2) return;
+      const k = String(row[0] || '').trim();
+      const v = String(row[1] || '').trim();
+      if (!v || v === '—') return;
+      const m = k.match(/^Bank Account #(\d+)\s*—\s*(.+)$/i);
+      if (m) {
+        const idx = Number(m[1]) - 1;
+        const field = m[2].trim().toLowerCase();
+        if (!bankMap[idx]) bankMap[idx] = { bankName: '', accountType: 'Savings', accountNumber: '', accountNo: '', ifsc: '', branch: '', branchName: '', openingYear: '' };
+        if (field.includes('bank name')) bankMap[idx].bankName = v;
+        else if (field.includes('account type')) bankMap[idx].accountType = v;
+        else if (field.includes('account number') || field.includes('account no')) { bankMap[idx].accountNumber = v; bankMap[idx].accountNo = v; }
+        else if (field.includes('ifsc')) bankMap[idx].ifsc = v;
+        else if (field.includes('branch')) { bankMap[idx].branch = v; bankMap[idx].branchName = v; }
+        else if (field.includes('opening year')) bankMap[idx].openingYear = v;
+      }
+    });
+    const keys = Object.keys(bankMap).map(Number).sort((a, b) => a - b);
+    if (keys.length > 0) {
+      appData.bankAccounts = keys.map(i => bankMap[i]);
+    }
+  }
   if (wb.Sheets['Bank Accounts']) {
     try { appData.bankAccounts = XLSX.utils.sheet_to_json(wb.Sheets['Bank Accounts']); } catch { }
   }
@@ -2977,7 +3216,7 @@ app.get('/api/applications/:id/export-excel', async (req, res) => {
   try {
     let appRecord = null;
     if (pool) {
-      const [rows] = await pool.execute('SELECT * FROM applications WHERE id = ? OR app_no = ?', [req.params.id, req.params.id]);
+      const [rows] = await pool.execute('SELECT * FROM applications WHERE id = ? OR app_no = ?', [asIntId(req.params.id), String(req.params.id)]);
       if (rows && rows.length > 0) appRecord = rowToApp(rows[0]);
     }
     if (!appRecord && typeof memoryApplications !== 'undefined') {
@@ -3026,15 +3265,49 @@ function fitColumnWidths(aoa, minW = 14, maxW = 50) {
 
 const MIS_HEADERS = [
   'Application #', 'Status', 'Applicant Role', 'Category', 'Loan Product(s) Requested',
-  'Sub Category', 'Requested Amount (₹)', 'Tenure (Months)', 'Purpose', 'Branch',
+  'Sub Category', 'Requested Amount (₹)', 'Tenure (Months)', 'Purpose', 'Bank Name',
   'RM Name', 'Connector', 'Submission Date', 'Full Name', 'First Name', 'Middle Name',
   'Last Name', 'Gender', 'DOB', 'Marital Status', 'PAN Number', 'Aadhaar',
   'Contact Number', 'Email', 'Current Address', 'Current City', 'Current State',
   'Current Pincode', 'Permanent Address', 'Permanent City', 'Permanent State',
-  'Permanent Pincode', 'Employer / Business Name', 'Designation', 'Annual Income (₹)', 'Net Income (₹)'
+  'Permanent Pincode', 'Employer / Business Name', 'Designation', 'Annual Income (₹)', 'Net Income (₹)',
+  'Bank Account #1 — Bank Name', 'Bank Account #1 — Account Type', 'Bank Account #1 — Account No.',
+  'Bank Account #1 — IFSC', 'Bank Account #1 — Branch', 'Bank Account #1 — Opening Year',
+  'Bank Account #2 — Bank Name', 'Bank Account #2 — Account Type', 'Bank Account #2 — Account No.',
+  'Bank Account #2 — IFSC', 'Bank Account #2 — Branch', 'Bank Account #2 — Opening Year',
+  'All Bank Accounts Summary'
 ];
 
+function formatAllBankAccountsSummary(banks) {
+  if (!Array.isArray(banks) || !banks.length) return '';
+  return banks
+    .filter(b => b && (b.bankName || b.accountNumber || b.accountNo || b.ifsc))
+    .map((b, i) => {
+      const acc = b.accountNumber || b.accountNo || '-';
+      const br = b.branch || b.branchName || '';
+      return `#${i + 1}: ${b.bankName || '-'} | ${b.accountType || '-'} | A/C: ${acc} | IFSC: ${b.ifsc || '-'}${br ? ' | Branch: ' + br : ''}${b.openingYear ? ' | Year: ' + b.openingYear : ''}`;
+    })
+    .join(' ; ');
+}
+
+function combineUniqueBankNames(branchVal, banks) {
+  const list = [];
+  const add = (v) => {
+    const s = String(v || '').trim();
+    if (s && !list.some(x => x.toLowerCase() === s.toLowerCase())) list.push(s);
+  };
+  if (branchVal) add(branchVal);
+  if (Array.isArray(banks)) {
+    banks.forEach(b => { if (b && b.bankName) add(b.bankName); });
+  }
+  return list.join(', ');
+}
+
 function applicationToMisRow(a) {
+  const banks = Array.isArray(a.bankAccounts) ? a.bankAccounts : [];
+  const b1 = banks[0] || {};
+  const b2 = banks[1] || {};
+  const bankNamesCombined = combineUniqueBankNames(a.branch, banks);
   return [
     a.appNo || a.app_no || '',
     a.status || 'Submitted',
@@ -3045,7 +3318,7 @@ function applicationToMisRow(a) {
     a.requestedAmount !== null && a.requestedAmount !== undefined && a.requestedAmount !== '' ? Number(a.requestedAmount) : '',
     a.tenureMonths !== null && a.tenureMonths !== undefined && a.tenureMonths !== '' ? Number(a.tenureMonths) : '',
     a.loanPurpose || '',
-    a.branch || '',
+    bankNamesCombined,
     a.rmName || a.rm_name || '',
     a.connector || '',
     a.createdAt ? new Date(Number(a.createdAt)).toLocaleString('en-IN') : (a.appDate || ''),
@@ -3071,7 +3344,10 @@ function applicationToMisRow(a) {
     a.employerName || a.businessName || '',
     a.designation || '',
     a.annualIncome !== null && a.annualIncome !== undefined && a.annualIncome !== '' ? Number(a.annualIncome) : '',
-    a.netIncome !== null && a.netIncome !== undefined && a.netIncome !== '' ? Number(a.netIncome) : ''
+    a.netIncome !== null && a.netIncome !== undefined && a.netIncome !== '' ? Number(a.netIncome) : '',
+    b1.bankName || '', b1.accountType || '', b1.accountNumber || b1.accountNo || '', b1.ifsc || '', b1.branch || b1.branchName || '', b1.openingYear || '',
+    b2.bankName || '', b2.accountType || '', b2.accountNumber || b2.accountNo || '', b2.ifsc || '', b2.branch || b2.branchName || '', b2.openingYear || '',
+    formatAllBankAccountsSummary(banks)
   ];
 }
 
@@ -3089,13 +3365,13 @@ function buildApplicationWorkbook(a, dmRecords = []) {
   const summaryAoa = [
     ['SKYFINSERV LOAN ORIGINATION SYSTEM — APPLICATION DOSSIER'],
     ['Generated On:', new Date().toLocaleString('en-IN'), '', 'Application No:', a.appNo || a.app_no || ''],
-    ['Status:', a.status || 'Submitted', '', 'Branch:', a.branch || '—'],
+    ['Status:', a.status || 'Submitted', '', 'Bank Name:', combineUniqueBankNames(a.branch, a.bankAccounts) || '—'],
     [],
     ['1. LOAN & SUBMISSION DETAILS'],
     ['Application Number', a.appNo || a.app_no || '—'],
     ['Application Date / Created', a.createdAt ? new Date(Number(a.createdAt)).toLocaleString('en-IN') : (a.appDate || '—')],
     ['Current Status', a.status || 'Submitted'],
-    ['Branch', a.branch || '—'],
+    ['Bank Name', combineUniqueBankNames(a.branch, a.bankAccounts) || '—'],
     ['Relationship Manager (RM)', a.rmName || a.rm_name || '—'],
     ['Connector / Channel Partner', a.connector || '—'],
     ['Applicant Category', a.applicantType || a.applicant_type || '—'],
@@ -3158,83 +3434,37 @@ function buildApplicationWorkbook(a, dmRecords = []) {
     ['Rental Income (₹)', a.rentalIncome ? Number(a.rentalIncome).toLocaleString('en-IN') : '—'],
     ['Agricultural Income (₹)', a.agriIncome ? Number(a.agriIncome).toLocaleString('en-IN') : '—'],
     ['Existing Monthly EMI (₹)', a.existingEmi ? Number(a.existingEmi).toLocaleString('en-IN') : '—'],
-    ['Monthly Obligations (₹)', a.monthlyObligations ? Number(a.monthlyObligations).toLocaleString('en-IN') : '—']
+    ['Monthly Obligations (₹)', a.monthlyObligations ? Number(a.monthlyObligations).toLocaleString('en-IN') : '—'],
+    [],
+    ['5. BANKING DETAILS'],
+    ...(Array.isArray(a.bankAccounts) && a.bankAccounts.some(b => b && (b.bankName || b.accountNumber || b.accountNo || b.ifsc))
+      ? a.bankAccounts.flatMap((b, i) => [
+          [`Bank Account #${i + 1} — Bank Name`, b.bankName || '—'],
+          [`Bank Account #${i + 1} — Account Type`, b.accountType || '—'],
+          [`Bank Account #${i + 1} — Account Number`, b.accountNumber || b.accountNo || '—'],
+          [`Bank Account #${i + 1} — IFSC Code`, b.ifsc || '—'],
+          [`Bank Account #${i + 1} — Branch Name`, b.branch || b.branchName || '—'],
+          [`Bank Account #${i + 1} — Opening Year`, b.openingYear || '—']
+        ])
+      : [['Bank Accounts', '—']]),
+    [],
+    ['6. EXISTING LOAN DETAILS'],
+    ...(Array.isArray(a.existingLoans) && a.existingLoans.some(l => l && (l.institution || l.bankName || l.loanType || l.loanAmount))
+      ? a.existingLoans.flatMap((l, i) => [
+          [`Existing Loan #${i + 1}`, `${l.loanType || 'Loan'} — ${l.institution || l.bankName || '—'} | Loan Amt: ${l.loanAmount || '—'} | EMI: ${l.emi || '—'} | POS: ${l.outstandingAmount || l.pos || '—'}`]
+        ])
+      : [['Existing Loans', '—']]),
+    [],
+    ['7. REQUIRED DOCUMENTS LIST / REMARKS'],
+    ...(a.documentsChecklist && Array.isArray(a.documentsChecklist.tabularRemarks) && a.documentsChecklist.tabularRemarks.some(r => String(r || '').trim())
+      ? a.documentsChecklist.tabularRemarks.filter(r => String(r || '').trim()).map((r, i) => [`Remark #${i + 1}`, r])
+      : [['Remarks', '—']])
   ];
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryAoa);
   wsSummary['!cols'] = [{ wch: 34 }, { wch: 55 }];
   XLSX.utils.book_append_sheet(wb, wsSummary, 'Application Details');
 
-  // 3. Sheet 3: Bank Accounts
-  const bankHeaders = ['Application #', 'Applicant Name', 'Sr', 'Bank Name', 'Account Type', 'Account Number', 'Branch', 'IFSC Code'];
-  const bankRows = [];
-  const bks = Array.isArray(a.bankAccounts) ? a.bankAccounts : [];
-  bks.forEach((b, idx) => {
-    bankRows.push([
-      a.appNo || a.app_no || '',
-      applicantName,
-      idx + 1,
-      b.bankName || b['Bank Name'] || '',
-      b.accountType || b['Account Type'] || 'Savings',
-      b.accountNumber || b['Account Number'] || '',
-      b.branch || b['Branch'] || '',
-      b.ifscCode || b.ifsc || b['IFSC Code'] || ''
-    ]);
-  });
-  if (!bankRows.length) {
-    bankRows.push([a.appNo || a.app_no || '', applicantName, 1, '—', '—', '—', '—', '—']);
-  }
-  const wsBank = XLSX.utils.aoa_to_sheet([bankHeaders, ...bankRows]);
-  wsBank['!cols'] = fitColumnWidths([bankHeaders, ...bankRows]);
-  XLSX.utils.book_append_sheet(wb, wsBank, 'Bank Accounts');
-
-  // 4. Sheet 4: Existing Loans
-  const loanHeaders = ['Application #', 'Applicant Name', 'Sr', 'Loan Provider / Bank', 'Loan Type', 'Loan Amount (₹)', 'Monthly EMI (₹)', 'Outstanding Balance (₹)', 'Tenure', 'Start Date'];
-  const loanRows = [];
-  const lns = Array.isArray(a.existingLoans) ? a.existingLoans : [];
-  lns.forEach((l, idx) => {
-    loanRows.push([
-      a.appNo || a.app_no || '',
-      applicantName,
-      idx + 1,
-      l.bankName || l.provider || l.institution || l['Loan Provider / Bank'] || '',
-      l.loanType || l['Loan Type'] || '',
-      l.loanAmount ? Number(l.loanAmount) : (l['Loan Amount (₹)'] ? Number(l['Loan Amount (₹)']) : ''),
-      l.emi ? Number(l.emi) : (l.monthlyEmi ? Number(l.monthlyEmi) : (l['Monthly EMI (₹)'] ? Number(l['Monthly EMI (₹)']) : '')),
-      l.outstanding ? Number(l.outstanding) : (l.balance ? Number(l.balance) : (l.outstandingAmount ? Number(l.outstandingAmount) : (l['Outstanding Balance (₹)'] ? Number(l['Outstanding Balance (₹)']) : ''))),
-      l.tenure || l.tenureMonths || l['Tenure'] || '',
-      l.startDate || l['Start Date'] || ''
-    ]);
-  });
-  if (!loanRows.length) {
-    loanRows.push([a.appNo || a.app_no || '', applicantName, 1, '—', '—', '', '', '', '—', '—']);
-  }
-  const wsLoans = XLSX.utils.aoa_to_sheet([loanHeaders, ...loanRows]);
-  wsLoans['!cols'] = fitColumnWidths([loanHeaders, ...loanRows]);
-  XLSX.utils.book_append_sheet(wb, wsLoans, 'Existing Loans');
-
-  // 5. Sheet 5: Co-Borrowers
-  const cobHeaders = ['Application #', 'Applicant Name', 'Sr', 'Co-Borrower Name', 'Relationship', 'PAN Number', 'Aadhaar Number', 'Contact Number', 'Annual Income (₹)'];
-  const cobRows = [];
-  const cbs = Array.isArray(a.coborrower) ? a.coborrower : (Array.isArray(a.coborrowers) ? a.coborrowers : (a.coborrower ? [a.coborrower] : []));
-  cbs.forEach((cb, idx) => {
-    cobRows.push([
-      a.appNo || a.app_no || '',
-      applicantName,
-      idx + 1,
-      [cb.firstName, cb.middleName, cb.lastName].filter(Boolean).join(' ') || cb.name || '',
-      cb.relationship || cb.relation || '',
-      cb.panNumber || cb.pan || '',
-      cb.aadhaar || '',
-      cb.currContact || cb.contact || cb.mobile || '',
-      cb.annualIncome ? Number(cb.annualIncome) : ''
-    ]);
-  });
-  if (!cobRows.length) {
-    cobRows.push([a.appNo || a.app_no || '', applicantName, 1, '—', '—', '—', '—', '—', '']);
-  }
-  const wsCob = XLSX.utils.aoa_to_sheet([cobHeaders, ...cobRows]);
-  wsCob['!cols'] = fitColumnWidths([cobHeaders, ...cobRows]);
-  XLSX.utils.book_append_sheet(wb, wsCob, 'Co-Borrowers');
+  // Extra sheets (Bank Accounts, Existing Loans, Co-Borrowers) removed per user request
 
   // 6. Sheet 6: Data Manager Records (if linked)
   const appNoLower = (a.appNo || a.app_no || '').toLowerCase();
@@ -3380,77 +3610,7 @@ async function syncAndSaveMasterExcelFile(appRecord = null) {
     wsDm['!cols'] = fitColumnWidths([dmHeaders, ...dmRowsData]);
     XLSX.utils.book_append_sheet(wb, wsDm, 'Data Manager Records');
 
-    // Sheet 3: Bank Accounts
-    const bankHeaders = ['Application #', 'Applicant Name', 'Sr', 'Bank Name', 'Account Type', 'Account Number', 'Branch', 'IFSC Code'];
-    const bankRows = [];
-    (applications || []).forEach(a => {
-      const applicantName = [a.firstName, a.middleName, a.lastName].filter(Boolean).join(' ');
-      const bks = Array.isArray(a.bankAccounts) ? a.bankAccounts : [];
-      bks.forEach((b, idx) => {
-        bankRows.push([
-          a.appNo || a.app_no || '',
-          applicantName,
-          idx + 1,
-          b.bankName || b['Bank Name'] || '',
-          b.accountType || b['Account Type'] || 'Savings',
-          b.accountNumber || b['Account Number'] || '',
-          b.branch || b['Branch'] || '',
-          b.ifscCode || b.ifsc || b['IFSC Code'] || ''
-        ]);
-      });
-    });
-    const wsBank = XLSX.utils.aoa_to_sheet([bankHeaders, ...bankRows]);
-    wsBank['!cols'] = fitColumnWidths([bankHeaders, ...bankRows]);
-    XLSX.utils.book_append_sheet(wb, wsBank, 'Bank Accounts');
-
-    // Sheet 4: Existing Loans
-    const loanHeaders = ['Application #', 'Applicant Name', 'Sr', 'Loan Provider / Bank', 'Loan Type', 'Loan Amount (₹)', 'Monthly EMI (₹)', 'Outstanding Balance (₹)', 'Tenure', 'Start Date'];
-    const loanRows = [];
-    (applications || []).forEach(a => {
-      const applicantName = [a.firstName, a.middleName, a.lastName].filter(Boolean).join(' ');
-      const lns = Array.isArray(a.existingLoans) ? a.existingLoans : [];
-      lns.forEach((l, idx) => {
-        loanRows.push([
-          a.appNo || a.app_no || '',
-          applicantName,
-          idx + 1,
-          l.bankName || l.provider || l.institution || l['Loan Provider / Bank'] || '',
-          l.loanType || l['Loan Type'] || '',
-          l.loanAmount ? Number(l.loanAmount) : (l['Loan Amount (₹)'] ? Number(l['Loan Amount (₹)']) : ''),
-          l.emi ? Number(l.emi) : (l.monthlyEmi ? Number(l.monthlyEmi) : (l['Monthly EMI (₹)'] ? Number(l['Monthly EMI (₹)']) : '')),
-          l.outstanding ? Number(l.outstanding) : (l.balance ? Number(l.balance) : (l.outstandingAmount ? Number(l.outstandingAmount) : (l['Outstanding Balance (₹)'] ? Number(l['Outstanding Balance (₹)']) : ''))),
-          l.tenure || l.tenureMonths || l['Tenure'] || '',
-          l.startDate || l['Start Date'] || ''
-        ]);
-      });
-    });
-    const wsLoans = XLSX.utils.aoa_to_sheet([loanHeaders, ...loanRows]);
-    wsLoans['!cols'] = fitColumnWidths([loanHeaders, ...loanRows]);
-    XLSX.utils.book_append_sheet(wb, wsLoans, 'Existing Loans');
-
-    // Sheet 5: Co-Borrowers
-    const cobHeaders = ['Application #', 'Applicant Name', 'Sr', 'Co-Borrower Name', 'Relationship', 'PAN Number', 'Aadhaar Number', 'Contact Number', 'Annual Income (₹)'];
-    const cobRows = [];
-    (applications || []).forEach(a => {
-      const applicantName = [a.firstName, a.middleName, a.lastName].filter(Boolean).join(' ');
-      const cbs = Array.isArray(a.coborrower) ? a.coborrower : (Array.isArray(a.coborrowers) ? a.coborrowers : (a.coborrower ? [a.coborrower] : []));
-      cbs.forEach((cb, idx) => {
-        cobRows.push([
-          a.appNo || a.app_no || '',
-          applicantName,
-          idx + 1,
-          [cb.firstName, cb.middleName, cb.lastName].filter(Boolean).join(' ') || cb.name || '',
-          cb.relationship || cb.relation || '',
-          cb.panNumber || cb.pan || '',
-          cb.aadhaar || '',
-          cb.currContact || cb.contact || cb.mobile || '',
-          cb.annualIncome ? Number(cb.annualIncome) : ''
-        ]);
-      });
-    });
-    const wsCob = XLSX.utils.aoa_to_sheet([cobHeaders, ...cobRows]);
-    wsCob['!cols'] = fitColumnWidths([cobHeaders, ...cobRows]);
-    XLSX.utils.book_append_sheet(wb, wsCob, 'Co-Borrowers');
+    // Extra sheets (Bank Accounts, Existing Loans, Co-Borrowers) removed per user request
 
     // Write Master Excel file
     const masterExcelFile = path.join(folder, 'SkyFinserv_All_Applications.xlsx');
@@ -3657,7 +3817,7 @@ async function autoArchiveDatasheetToFolder(datasheet, applicationId) {
 
 // ─── Serve the HTML app for all GET requests ──────────────────────────────────
 app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, 'skyfinserv-app.html'));
+  res.sendFile(path.join(LIVE_WEB_ROOT, 'skyfinserv-app.html'));
 });
 
 function getLocalIpAddress() {
