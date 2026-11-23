@@ -11,14 +11,72 @@ const bcrypt = require('bcryptjs');
 const path = require('path');
 const crypto = require('crypto');
 const fs = require('fs');
+const zlib = require('zlib');
 const XLSX = require('xlsx');
 const os = require('os');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// ─── Lightweight built-in gzip/deflate compression (no extra npm dependency) ─
+const COMPRESSIBLE_RE = /text\/|javascript|json|xml|svg/i;
 app.use((req, res, next) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const acceptEncoding = req.headers['accept-encoding'] || '';
+  if (req.method === 'HEAD' || !/\b(gzip|deflate)\b/i.test(acceptEncoding)) {
+    return next();
+  }
+  const useGzip = /\bgzip\b/i.test(acceptEncoding);
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+  const chunks = [];
+  let decided = false;
+  let passthrough = false;
+
+  function decide() {
+    if (decided) return;
+    decided = true;
+    const ct = String(res.getHeader('Content-Type') || '');
+    const ce = res.getHeader('Content-Encoding');
+    if (ce || !COMPRESSIBLE_RE.test(ct) || res.statusCode === 204 || res.statusCode === 304) {
+      passthrough = true;
+    }
+  }
+
+  res.write = (chunk, encoding, cb) => {
+    decide();
+    if (passthrough) return origWrite(chunk, encoding, cb);
+    if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+    if (typeof cb === 'function') cb();
+    return true;
+  };
+
+  res.end = (chunk, encoding, cb) => {
+    decide();
+    if (passthrough) return origEnd(chunk, encoding, cb);
+    if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+    const raw = Buffer.concat(chunks);
+    if (raw.length < 1024) {
+      return origEnd(raw, cb);
+    }
+    const compress = useGzip ? zlib.gzip : zlib.deflate;
+    compress(raw, { level: 6 }, (err, compressed) => {
+      if (err) return origEnd(raw, cb);
+      res.setHeader('Content-Encoding', useGzip ? 'gzip' : 'deflate');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.removeHeader('Content-Length');
+      res.setHeader('Content-Length', compressed.length);
+      origEnd(compressed, cb);
+    });
+  };
+  next();
+});
+
+app.use((req, res, next) => {
+  if (req.path.startsWith('/lib/')) {
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+  } else {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  }
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
@@ -120,6 +178,8 @@ async function setupDatabase() {
       database: DB,
       waitForConnections: true,
       connectionLimit: 10,
+      enableKeepAlive: true,
+      keepAliveInitialDelay: 10000,
     });
     console.log(`✅ Connected to MySQL database (${dbUser}@${dbHost}:${dbPort}/${DB})`);
   } catch (err) {
@@ -156,8 +216,12 @@ async function setupDatabase() {
 
       applicant_role        VARCHAR(30),
       applicant_type        VARCHAR(50),
+      loan_category         VARCHAR(100),
       loan_products         TEXT,
       loan_sub_category     VARCHAR(150),
+      deal_type             VARCHAR(50),
+      cibil_score           INT,
+      credit_program        VARCHAR(100),
       assigned_product      VARCHAR(150),
 
       first_name            VARCHAR(100),
@@ -390,71 +454,96 @@ async function setupDatabase() {
   }
 
 
-  const masterMigrations = [
-    `ALTER TABLE applications ADD COLUMN residency_status VARCHAR(30) DEFAULT 'Indian'`,
-    `ALTER TABLE applications ADD COLUMN branch VARCHAR(100)`,
-    `ALTER TABLE applications ADD COLUMN rm_name VARCHAR(150)`,
-    `ALTER TABLE applications ADD COLUMN loan_purpose VARCHAR(200)`,
-    `ALTER TABLE applications ADD COLUMN requested_amount DECIMAL(15,2)`,
-    `ALTER TABLE applications ADD COLUMN tenure_months INT`,
-    `ALTER TABLE applications ADD COLUMN passport_no VARCHAR(50)`,
-    `ALTER TABLE applications ADD COLUMN voter_id VARCHAR(50)`,
-    `ALTER TABLE applications ADD COLUMN driving_licence VARCHAR(50)`,
-    `ALTER TABLE applications ADD COLUMN has_coborrower TINYINT(1) DEFAULT 0`,
-    `ALTER TABLE applications ADD COLUMN coborrower_json LONGTEXT`,
-    `ALTER TABLE applications ADD COLUMN industry VARCHAR(150)`,
-    `ALTER TABLE applications ADD COLUMN experience_years VARCHAR(50)`,
-    `ALTER TABLE applications ADD COLUMN annual_income DECIMAL(15,2)`,
-    `ALTER TABLE applications ADD COLUMN gross_income DECIMAL(15,2)`,
-    `ALTER TABLE applications ADD COLUMN net_income DECIMAL(15,2)`,
-    `ALTER TABLE applications ADD COLUMN other_income DECIMAL(15,2)`,
-    `ALTER TABLE applications ADD COLUMN rental_income DECIMAL(15,2)`,
-    `ALTER TABLE applications ADD COLUMN agri_income DECIMAL(15,2)`,
-    `ALTER TABLE applications ADD COLUMN existing_emi DECIMAL(15,2)`,
-    `ALTER TABLE applications ADD COLUMN monthly_obligations DECIMAL(15,2)`,
-    `ALTER TABLE applications ADD COLUMN bank_accounts_json LONGTEXT`,
-    `ALTER TABLE applications ADD COLUMN existing_loans_json LONGTEXT`,
-    `ALTER TABLE applications ADD COLUMN property_details_json LONGTEXT`,
-    `ALTER TABLE applications ADD COLUMN business_details_json LONGTEXT`,
-    `ALTER TABLE applications ADD COLUMN references_json LONGTEXT`,
-    `ALTER TABLE applications ADD COLUMN documents_checklist_json LONGTEXT`,
-    `ALTER TABLE applications ADD COLUMN connector VARCHAR(150)`,
-    `ALTER TABLE applications ADD COLUMN app_date VARCHAR(50)`,
-    `ALTER TABLE applications ADD COLUMN office_city VARCHAR(100)`,
-    `ALTER TABLE applications ADD COLUMN office_state VARCHAR(100)`,
-    `ALTER TABLE applications ADD COLUMN business_city VARCHAR(100)`,
-    `ALTER TABLE applications ADD COLUMN business_state VARCHAR(100)`,
-    `ALTER TABLE applications ADD COLUMN incentive DECIMAL(15,2)`,
-    `ALTER TABLE applications MODIFY COLUMN app_no VARCHAR(100)`,
-    `ALTER TABLE dm_records MODIFY COLUMN app_id VARCHAR(100)`,
-  ];
-
-  for (const sql of masterMigrations) {
-    try { await pool.execute(sql); }
-    catch (e) { if (e.errno !== 1060) console.warn('Migration warning:', e.message); }
-  }
-
-  // Admins table migrations (ensure all columns exist for older DBs)
-  const adminMigrations = [
-    `ALTER TABLE admins ADD COLUMN display_name VARCHAR(100)`,
-    `ALTER TABLE admins ADD COLUMN role VARCHAR(50) DEFAULT 'Admin'`,
-    `ALTER TABLE admins ADD COLUMN created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`,
-    `ALTER TABLE admins ADD COLUMN security_question VARCHAR(255)`,
-    `ALTER TABLE admins ADD COLUMN security_answer_hash VARCHAR(255)`,
-  ];
-  for (const sql of adminMigrations) {
-    try { await pool.execute(sql); }
-    catch (e) { /* column likely already exists */ }
-  }
-
-  // Users table migrations for forgot password support
-  const userSecurityMigrations = [
-    `ALTER TABLE users ADD COLUMN security_question VARCHAR(255)`,
-    `ALTER TABLE users ADD COLUMN security_answer_hash VARCHAR(255)`,
-  ];
-  for (const sql of userSecurityMigrations) {
-    try { await pool.execute(sql); }
-    catch (e) { /* column likely already exists */ }
+  // Single-query INFORMATION_SCHEMA check so ALTER TABLE only runs for missing columns
+  try {
+    const [existingCols] = await pool.execute(
+      `SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN ('applications', 'admins', 'users', 'bank_products')`,
+      [DB]
+    );
+    const colSet = new Set(existingCols.map(c => `${c.TABLE_NAME}.${c.COLUMN_NAME.toLowerCase()}`));
+    const requiredCols = [
+      ['applications', 'loan_category', 'VARCHAR(100)'],
+      ['applications', 'deal_type', 'VARCHAR(50)'],
+      ['applications', 'cibil_score', 'INT'],
+      ['applications', 'credit_program', 'VARCHAR(100)'],
+      ['applications', 'residency_status', "VARCHAR(30) DEFAULT 'Indian'"],
+      ['bank_products', 'rate_type', "VARCHAR(40) DEFAULT 'Repo-linked (EBLR)'"],
+      ['bank_products', 'foreclosure_pct', 'DECIMAL(5,2) DEFAULT 0.00'],
+      ['bank_products', 'stamp_legal_pct', 'DECIMAL(5,2) DEFAULT 0.65'],
+      ['bank_products', 'expected_tat_days', 'INT DEFAULT 7'],
+      ['bank_products', 'eligible_profiles', "VARCHAR(150) DEFAULT 'Salaried,Business / Self-Employed,NRI'"],
+      ['applications', 'branch', 'VARCHAR(100)'],
+      ['applications', 'rm_name', 'VARCHAR(150)'],
+      ['applications', 'loan_purpose', 'VARCHAR(200)'],
+      ['applications', 'requested_amount', 'DECIMAL(15,2)'],
+      ['applications', 'tenure_months', 'INT'],
+      ['applications', 'passport_no', 'VARCHAR(50)'],
+      ['applications', 'voter_id', 'VARCHAR(50)'],
+      ['applications', 'driving_licence', 'VARCHAR(50)'],
+      ['applications', 'has_coborrower', 'TINYINT(1) DEFAULT 0'],
+      ['applications', 'coborrower_json', 'LONGTEXT'],
+      ['applications', 'industry', 'VARCHAR(150)'],
+      ['applications', 'experience_years', 'VARCHAR(50)'],
+      ['applications', 'annual_income', 'DECIMAL(15,2)'],
+      ['applications', 'gross_income', 'DECIMAL(15,2)'],
+      ['applications', 'net_income', 'DECIMAL(15,2)'],
+      ['applications', 'other_income', 'DECIMAL(15,2)'],
+      ['applications', 'rental_income', 'DECIMAL(15,2)'],
+      ['applications', 'agri_income', 'DECIMAL(15,2)'],
+      ['applications', 'existing_emi', 'DECIMAL(15,2)'],
+      ['applications', 'monthly_obligations', 'DECIMAL(15,2)'],
+      ['applications', 'bank_accounts_json', 'LONGTEXT'],
+      ['applications', 'existing_loans_json', 'LONGTEXT'],
+      ['applications', 'property_details_json', 'LONGTEXT'],
+      ['applications', 'business_details_json', 'LONGTEXT'],
+      ['applications', 'references_json', 'LONGTEXT'],
+      ['applications', 'documents_checklist_json', 'LONGTEXT'],
+      ['applications', 'connector', 'VARCHAR(150)'],
+      ['applications', 'app_date', 'VARCHAR(50)'],
+      ['applications', 'office_city', 'VARCHAR(100)'],
+      ['applications', 'office_state', 'VARCHAR(100)'],
+      ['applications', 'business_city', 'VARCHAR(100)'],
+      ['applications', 'business_state', 'VARCHAR(100)'],
+      ['applications', 'incentive', 'DECIMAL(15,2)'],
+      ['admins', 'display_name', 'VARCHAR(100)'],
+      ['admins', 'role', "VARCHAR(50) DEFAULT 'Admin'"],
+      ['admins', 'created_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'],
+      ['admins', 'security_question', 'VARCHAR(255)'],
+      ['admins', 'security_answer_hash', 'VARCHAR(255)'],
+      ['users', 'security_question', 'VARCHAR(255)'],
+      ['users', 'security_answer_hash', 'VARCHAR(255)'],
+    ];
+    for (const [tbl, col, def] of requiredCols) {
+      if (!colSet.has(`${tbl}.${col}`)) {
+        try { await pool.execute(`ALTER TABLE ${tbl} ADD COLUMN ${col} ${def}`); }
+        catch (e) { if (e.errno !== 1060) console.warn('Migration warning:', e.message); }
+      }
+    }
+    // Ensure lookup indexes exist on high-frequency join/filter/sort columns
+    const [existingIdx] = await pool.execute(
+      `SELECT DISTINCT TABLE_NAME, INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN ('applications', 'dm_records', 'loan_tracking', 'financial_datasheets', 'audit_log')`,
+      [DB]
+    );
+    const idxSet = new Set(existingIdx.map(i => `${i.TABLE_NAME}.${i.INDEX_NAME}`));
+    const indexDefs = [
+      ['applications', 'idx_apps_created_at', 'CREATE INDEX idx_apps_created_at ON applications(created_at)'],
+      ['applications', 'idx_apps_status', 'CREATE INDEX idx_apps_status ON applications(status)'],
+      ['applications', 'idx_apps_pan', 'CREATE INDEX idx_apps_pan ON applications(pan_number)'],
+      ['dm_records', 'idx_dm_app_id', 'CREATE INDEX idx_dm_app_id ON dm_records(app_id)'],
+      ['dm_records', 'idx_dm_created_at', 'CREATE INDEX idx_dm_created_at ON dm_records(created_at)'],
+      ['loan_tracking', 'idx_lt_app_id', 'CREATE INDEX idx_lt_app_id ON loan_tracking(app_id)'],
+      ['financial_datasheets', 'idx_fd_app_id', 'CREATE INDEX idx_fd_app_id ON financial_datasheets(application_id)'],
+      ['audit_log', 'idx_audit_created_at', 'CREATE INDEX idx_audit_created_at ON audit_log(created_at)'],
+    ];
+    for (const [tbl, idxName, sql] of indexDefs) {
+      if (!idxSet.has(`${tbl}.${idxName}`)) {
+        try { await pool.execute(sql); } catch (_) { }
+      }
+    }
+  } catch (migErr) {
+    console.warn('Schema check warning:', migErr.message);
   }
 
   console.log(`✅ Database "${DB}" ready — all tables OK`);
@@ -479,7 +568,8 @@ const LIVE_WEB_ROOT = (() => {
   return __dirname;
 })();
 
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
+app.use('/lib', express.static(path.join(__dirname, 'lib'), { maxAge: '7d', immutable: true }));
 app.use(express.static(LIVE_WEB_ROOT));
 app.use(express.static(path.join(__dirname)));   // serves skyfinserv-app.html
 
@@ -495,8 +585,15 @@ async function writeAudit(action, detail, ip, adminUser) {
   }
 }
 
-// ─── Row → JS object mapper ───────────────────────────────────────────────────
+// ─── Safe JSON Parser & Row → JS object mapper ───────────────────────────────
+function safeJsonParse(raw, fallback) {
+  if (!raw) return fallback;
+  if (typeof raw === 'object') return raw;
+  try { return JSON.parse(raw); } catch { return fallback; }
+}
+
 function rowToApp(r) {
+  const parsedCob = safeJsonParse(r.coborrower_json, null);
   return {
     id: String(r.id),
     appNo: r.app_no,
@@ -504,8 +601,12 @@ function rowToApp(r) {
     createdAt: Number(r.created_at),
     applicantRole: r.applicant_role,
     applicantType: r.applicant_type,
-    loanProducts: r.loan_products ? JSON.parse(r.loan_products) : [],
+    loanCategory: r.loan_category || '',
+    loanProducts: safeJsonParse(r.loan_products, []),
     loanSubCategory: r.loan_sub_category || '',
+    dealType: r.deal_type || '',
+    cibilScore: r.cibil_score !== null && r.cibil_score !== undefined ? Number(r.cibil_score) : '',
+    creditProgram: r.credit_program || '',
     assignedProduct: r.assigned_product,
     firstName: r.first_name,
     middleName: r.middle_name,
@@ -565,8 +666,8 @@ function rowToApp(r) {
     voterId: r.voter_id || '',
     drivingLicence: r.driving_licence || '',
     hasCoborrower: Boolean(r.has_coborrower),
-    coborrower: r.coborrower_json ? JSON.parse(r.coborrower_json) : null,
-    coborrowers: r.coborrower_json ? (Array.isArray(JSON.parse(r.coborrower_json)) ? JSON.parse(r.coborrower_json) : [JSON.parse(r.coborrower_json)]) : [],
+    coborrower: parsedCob,
+    coborrowers: parsedCob ? (Array.isArray(parsedCob) ? parsedCob : [parsedCob]) : [],
     industry: r.industry || '',
     experienceYears: r.experience_years || '',
     annualIncome: r.annual_income !== null ? Number(r.annual_income) : null,
@@ -578,12 +679,12 @@ function rowToApp(r) {
     agriIncome: r.agri_income !== null ? Number(r.agri_income) : null,
     existingEmi: r.existing_emi !== null ? Number(r.existing_emi) : null,
     monthlyObligations: r.monthly_obligations !== null ? Number(r.monthly_obligations) : null,
-    bankAccounts: r.bank_accounts_json ? JSON.parse(r.bank_accounts_json) : [],
-    existingLoans: r.existing_loans_json ? JSON.parse(r.existing_loans_json) : [],
-    propertyDetails: r.property_details_json ? JSON.parse(r.property_details_json) : null,
-    businessDetails: r.business_details_json ? JSON.parse(r.business_details_json) : null,
-    references: r.references_json ? JSON.parse(r.references_json) : [],
-    documentsChecklist: r.documents_checklist_json ? JSON.parse(r.documents_checklist_json) : {},
+    bankAccounts: safeJsonParse(r.bank_accounts_json, []),
+    existingLoans: safeJsonParse(r.existing_loans_json, []),
+    propertyDetails: safeJsonParse(r.property_details_json, null),
+    businessDetails: safeJsonParse(r.business_details_json, null),
+    references: safeJsonParse(r.references_json, []),
+    documentsChecklist: safeJsonParse(r.documents_checklist_json, {}),
 
     tracking: null, // loaded separately
   };
@@ -607,7 +708,7 @@ app.post('/api/applications', async (req, res) => {
     await pool.execute(
       `INSERT INTO applications (
         app_no, status, created_at,
-        applicant_role, applicant_type, loan_products, loan_sub_category, assigned_product,
+        applicant_role, applicant_type, loan_category, loan_products, loan_sub_category, deal_type, cibil_score, credit_program, assigned_product,
         first_name, middle_name, last_name, gender, marital_status,
         education, residency_status, dob, father_name, mothers_maiden_name, pan_number, aadhaar,
         curr_address, curr_city, curr_state, curr_pincode, curr_occupancy, curr_vintage, curr_contact,
@@ -621,13 +722,17 @@ app.post('/api/applications', async (req, res) => {
         other_income, rental_income, agri_income, existing_emi, monthly_obligations,
         bank_accounts_json, existing_loans_json, property_details_json, business_details_json,
         references_json, documents_checklist_json
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON DUPLICATE KEY UPDATE
         status = VALUES(status),
         applicant_role = VALUES(applicant_role),
         applicant_type = VALUES(applicant_type),
+        loan_category = VALUES(loan_category),
         loan_products = VALUES(loan_products),
         loan_sub_category = VALUES(loan_sub_category),
+        deal_type = VALUES(deal_type),
+        cibil_score = VALUES(cibil_score),
+        credit_program = VALUES(credit_program),
         assigned_product = VALUES(assigned_product),
         first_name = VALUES(first_name),
         middle_name = VALUES(middle_name),
@@ -709,8 +814,12 @@ app.post('/api/applications', async (req, res) => {
         now,
         d.applicantRole || '',
         d.applicantType || '',
+        d.loanCategory || '',
         JSON.stringify(d.loanProducts || []),
         d.loanSubCategory || '',
+        d.dealType || '',
+        cleanNum(d.cibilScore),
+        d.creditProgram || '',
         d.assignedProduct || '',
         d.firstName || '',
         d.middleName || '',
@@ -1366,8 +1475,8 @@ function appRowToDmPayload(app, tr = {}) {
       }
       return Array.isArray(p) ? p.join(', ') : String(p || '');
     })(),
-    program: tr.program || tr.fresh_bt_topup || '',
-    creditProgram: tr.credit_program || app.loan_purpose || 'INCOME',
+    program: tr.program || tr.fresh_bt_topup || app.deal_type || 'FRESH',
+    creditProgram: tr.credit_program || app.credit_program || app.loan_purpose || 'INCOME',
     loginDate: tr.login_date || formattedDate,
     appliedAmount: tr.applied_amount || app.requested_amount || '',
     decisionDate: tr.decision_date || formattedDate,
@@ -1393,10 +1502,12 @@ function appRowToDmPayload(app, tr = {}) {
 // POST /api/dm-records/sync — Bulk Sync applications to dm_records
 app.post('/api/dm-records/sync', async (req, res) => {
   try {
-    const [apps] = await pool.execute('SELECT * FROM applications ORDER BY id DESC');
-    const [existingDm] = await pool.execute('SELECT app_id FROM dm_records WHERE app_id IS NOT NULL AND app_id != ""');
+    const [[apps], [existingDm], [allTracking]] = await Promise.all([
+      pool.execute('SELECT * FROM applications ORDER BY id DESC'),
+      pool.execute('SELECT app_id FROM dm_records WHERE app_id IS NOT NULL AND app_id != ""'),
+      pool.execute('SELECT * FROM loan_tracking')
+    ]);
     const existingAppIds = new Set(existingDm.map(r => r.app_id));
-    const [allTracking] = await pool.execute('SELECT * FROM loan_tracking');
     const trackingByAppId = new Map(allTracking.map(t => [String(t.application_id), t]));
 
     let createdCount = 0;
@@ -1407,16 +1518,30 @@ app.post('/api/dm-records/sync', async (req, res) => {
       if (appRow.app_no && existingAppIds.has(appRow.app_no)) {
         await pool.execute(
           `UPDATE dm_records SET
-            entity = COALESCE(NULLIF(entity, ''), ?),
-            connector = COALESCE(NULLIF(connector, ''), ?),
-            applicant = CASE WHEN applicant = 'Applicant' OR applicant = '' THEN ? ELSE applicant END,
-            employer = COALESCE(NULLIF(employer, ''), ?),
-            category = COALESCE(NULLIF(category, ''), ?),
+            entity = COALESCE(NULLIF(?, ''), entity),
+            connector = COALESCE(NULLIF(?, ''), connector),
+            applicant = CASE WHEN ? IS NOT NULL AND ? != '' AND ? != 'Applicant' THEN ? ELSE applicant END,
+            employer = COALESCE(NULLIF(?, ''), employer),
+            category = COALESCE(NULLIF(?, ''), category),
             bank = CASE WHEN ? IS NOT NULL AND ? != '' AND ? != 'TBD' THEN ? ELSE bank END,
-            product = COALESCE(NULLIF(product, ''), ?),
-            applied_amount = COALESCE(NULLIF(applied_amount, ''), ?)
+            rm_name = COALESCE(NULLIF(?, ''), rm_name),
+            product = COALESCE(NULLIF(?, ''), product),
+            applied_amount = COALESCE(NULLIF(?, ''), applied_amount),
+            tenure = COALESCE(NULLIF(?, ''), tenure)
            WHERE app_id = ?`,
-          [payload.entity, payload.connector, payload.applicant, payload.employer, payload.category, payload.bank, payload.bank, payload.bank, payload.bank, payload.product, payload.appliedAmount, appRow.app_no]
+          [
+            payload.entity,
+            payload.connector,
+            payload.applicant, payload.applicant, payload.applicant, payload.applicant,
+            payload.employer,
+            payload.category,
+            payload.bank, payload.bank, payload.bank, payload.bank,
+            payload.rmName,
+            payload.product,
+            String(payload.appliedAmount ?? ''),
+            String(payload.tenure ?? ''),
+            appRow.app_no
+          ]
         );
         continue;
       }
@@ -1594,6 +1719,39 @@ app.post('/api/dm-records', async (req, res) => {
   }
 });
 
+// Two-way sync helper: keep applications table & per-app Excel aligned when shared fields are edited in Data Manager
+async function syncDmRecordToApplication(d) {
+  if (!pool || !d || !d.appId) return;
+  const appNo = String(d.appId).trim();
+  if (!appNo) return;
+  try {
+    const [appRows] = await pool.execute('SELECT * FROM applications WHERE app_no = ? LIMIT 1', [appNo]);
+    if (!appRows || !appRows.length) return;
+    const cur = appRows[0];
+    const primaryBank = d.bank ? String(d.bank).split(',')[0].trim() : '';
+    const newBranch = (primaryBank && primaryBank !== 'TBD') ? primaryBank : cur.branch;
+    const newProducts = d.product ? JSON.stringify([String(d.product).trim()]) : cur.loan_products;
+    const newConnector = d.connector !== undefined && d.connector !== '' ? d.connector : cur.connector;
+    const newRmName = d.rmName !== undefined && d.rmName !== '' ? d.rmName : cur.rm_name;
+    const newReqAmt = d.appliedAmount !== undefined && d.appliedAmount !== '' ? cleanNum(d.appliedAmount) : cur.requested_amount;
+    const newTenure = d.tenure !== undefined && d.tenure !== '' ? cleanNum(d.tenure) : cur.tenure_months;
+
+    await pool.execute(
+      `UPDATE applications SET
+        branch = ?, loan_products = ?, connector = ?, rm_name = ?,
+        requested_amount = ?, tenure_months = ?
+       WHERE id = ?`,
+      [newBranch, newProducts, newConnector, newRmName, newReqAmt, newTenure, cur.id]
+    );
+    const [updated] = await pool.execute('SELECT * FROM applications WHERE id = ?', [cur.id]);
+    if (updated && updated.length) {
+      await autoArchiveApplicationToFolder(rowToApp(updated[0]));
+    }
+  } catch (syncErr) {
+    console.warn('Two-way DM -> Application sync warning:', syncErr.message);
+  }
+}
+
 // PUT /api/dm-records/:id
 app.put('/api/dm-records/:id', async (req, res) => {
   try {
@@ -1615,6 +1773,7 @@ app.put('/api/dm-records/:id', async (req, res) => {
         req.params.id
       ]
     );
+    await syncDmRecordToApplication(d);
     const [rows] = await pool.execute('SELECT * FROM dm_records WHERE id = ?', [req.params.id]);
     try {
       await syncAndSaveMasterExcelFile();
@@ -1632,6 +1791,7 @@ async function cleanUpApplicationFiles(targets) {
     const cleanTargets = Array.from(new Set(list.map(t => String(t || '').trim()))).filter(t => t && t.length > 0 && t !== 'undefined' && t !== 'null');
     if (!cleanTargets.length) return;
 
+    const dbFolder = await getSettingValue('exportFolder');
     const candidateFolders = Array.from(new Set([
       path.join(__dirname, 'data'),
       dbFolder,
@@ -1690,7 +1850,8 @@ app.delete('/api/dm-records/:id', async (req, res) => {
         await pool.execute('DELETE FROM dm_records WHERE id = ? OR app_id = ?', [asIntId(idParam), String(appId)]);
         await pool.execute('DELETE FROM applications WHERE app_no = ? OR id = ?', [String(appId), asIntId(appId)]);
         await pool.execute('DELETE FROM loan_tracking WHERE application_id = ? OR app_id = ?', [asIntId(appId), String(appId)]);
-        await cleanUpApplicationFiles([appId, idParam]);
+        await pool.execute('DELETE FROM financial_datasheets WHERE application_id = ?', [String(appId)]);
+        await cleanUpApplicationFiles([appId]);
       } else {
         await pool.execute('DELETE FROM dm_records WHERE id = ? OR app_id = ?', [asIntId(idParam), String(idParam)]);
       }
@@ -1756,8 +1917,11 @@ app.post('/api/financial-datasheets', async (req, res) => {
     const jsonVal = JSON.stringify(datasheet || {});
 
     let recordId = id;
-    if (!recordId && appId) {
-      const [existing] = await pool.execute('SELECT id FROM financial_datasheets WHERE application_id = ?', [appId]);
+    if (!recordId) {
+      const [existing] = await pool.execute(
+        'SELECT id FROM financial_datasheets WHERE application_id = ? ORDER BY updated_at DESC LIMIT 1',
+        [appId]
+      );
       if (existing.length > 0) recordId = existing[0].id;
     }
 
@@ -2016,8 +2180,10 @@ app.get('/api/security-question', async (req, res) => {
 // GET /api/applications — list all with tracking
 app.get('/api/applications', async (req, res) => {
   try {
-    const [rows] = await pool.execute('SELECT * FROM applications ORDER BY created_at DESC');
-    const [trRows] = await pool.execute('SELECT * FROM loan_tracking');
+    const [[rows], [trRows]] = await Promise.all([
+      pool.execute('SELECT * FROM applications ORDER BY created_at DESC'),
+      pool.execute('SELECT * FROM loan_tracking')
+    ]);
     const trackingMap = new Map();
     for (const t of trRows) {
       trackingMap.set(String(t.application_id), {
@@ -2117,8 +2283,12 @@ app.put('/api/applications/:id', async (req, res) => {
       ['status', d.status],
       ['applicant_role', d.applicantRole],
       ['applicant_type', d.applicantType],
+      ['loan_category', d.loanCategory],
       ['loan_products', d.loanProducts ? JSON.stringify(d.loanProducts) : undefined],
       ['loan_sub_category', d.loanSubCategory],
+      ['deal_type', d.dealType],
+      ['cibil_score', d.cibilScore !== undefined ? cleanNum(d.cibilScore) : undefined],
+      ['credit_program', d.creditProgram],
       ['assigned_product', d.assignedProduct],
       ['first_name', d.firstName],
       ['middle_name', d.middleName],
@@ -2296,55 +2466,16 @@ app.delete('/api/applications/:id', async (req, res) => {
     for (const t of dmAppTargets) {
       try {
         await pool.execute('DELETE FROM dm_records WHERE app_id = ?', [String(t)]);
+        await pool.execute('DELETE FROM financial_datasheets WHERE application_id = ?', [String(t)]);
       } catch { }
     }
 
-    // Clean up files in all configured and desktop export folders
+    // Clean up files across all configured and desktop export folders & rebuild master Excel once
+    await cleanUpApplicationFiles(targets);
     try {
-      const dbFolder = await getSettingValue('exportFolder');
-      const candidateFolders = Array.from(new Set([
-        dbFolder,
-        process.env.DATA_EXPORT_DIR,
-        path.join(process.env.USERPROFILE || 'C:\\Users\\Moon Link', 'OneDrive', 'Desktop', 'skyfinserve001'),
-        path.join(process.env.USERPROFILE || 'C:\\Users\\Moon Link', 'Desktop', 'skyfinserve001')
-      ])).filter(f => f && fs.existsSync(f));
-
-      for (const folder of candidateFolders) {
-        try {
-          const files = fs.readdirSync(folder);
-          for (const f of files) {
-            const lowerF = f.toLowerCase();
-            for (const t of targets) {
-              const safeT = t.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
-              const rawT = t.toLowerCase();
-              if (
-                lowerF === `${safeT}.xlsx` ||
-                lowerF === `${rawT}.xlsx` ||
-                lowerF === `${safeT}.json` ||
-                lowerF === `${rawT}.json` ||
-                lowerF.startsWith(`skyfinserv_master_application_${safeT}`) ||
-                lowerF.startsWith(`skyfinserv_master_application_${rawT}`) ||
-                lowerF.startsWith(`skyfinserv_financial_cam_${safeT}`) ||
-                lowerF.startsWith(`skyfinserv_financial_cam_${rawT}`)
-              ) {
-                try {
-                  fs.unlinkSync(path.join(folder, f));
-                  console.log(`[DELETE] Successfully unlinked application file: ${path.join(folder, f)}`);
-                } catch (delErr) {
-                  console.warn(`[DELETE] Failed to unlink ${f}:`, delErr.message);
-                }
-              }
-            }
-          }
-
-          // Re-generate master consolidated Excel in this folder without deleted apps
-          await syncAndSaveMasterExcelFile();
-        } catch (fErr) {
-          console.warn(`Error cleaning folder ${folder}:`, fErr.message);
-        }
-      }
+      await syncAndSaveMasterExcelFile();
     } catch (cleanErr) {
-      console.warn('File cleanup warning during application deletion:', cleanErr.message);
+      console.warn('Master Excel sync warning during application deletion:', cleanErr.message);
     }
 
     res.status(200).json({ success: true, message: 'Application deleted and files cleaned' });
@@ -2405,15 +2536,25 @@ app.post('/api/audit-log', async (req, res) => {
 
 // ─── Settings File Persistence (Persistent across restarts & offline/standalone) ───
 const SETTINGS_FILE = path.join(__dirname, 'app_settings.json');
+let _settingsFileCache = null;
+let _settingsFileMtimeMs = 0;
+const _dbSettingCache = new Map();
+const DB_SETTING_CACHE_TTL_MS = 15000;
 
 function getLocalSettingsFromFile() {
   try {
-    if (fs.existsSync(SETTINGS_FILE)) {
-      const raw = fs.readFileSync(SETTINGS_FILE, 'utf8');
-      return JSON.parse(raw);
+    const stat = fs.statSync(SETTINGS_FILE);
+    if (_settingsFileCache && stat.mtimeMs === _settingsFileMtimeMs) {
+      return { ..._settingsFileCache };
     }
+    const raw = fs.readFileSync(SETTINGS_FILE, 'utf8');
+    _settingsFileCache = JSON.parse(raw);
+    _settingsFileMtimeMs = stat.mtimeMs;
+    return { ..._settingsFileCache };
   } catch (e) {
-    console.warn('Could not read app_settings.json:', e.message);
+    if (e.code !== 'ENOENT') {
+      console.warn('Could not read app_settings.json:', e.message);
+    }
   }
   return { exportFolder: process.env.DATA_EXPORT_DIR || '' };
 }
@@ -2423,6 +2564,9 @@ function saveLocalSettingsToFile(settings) {
     const current = getLocalSettingsFromFile();
     const merged = { ...current, ...settings };
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(merged, null, 2), 'utf8');
+    _settingsFileCache = merged;
+    try { _settingsFileMtimeMs = fs.statSync(SETTINGS_FILE).mtimeMs; } catch (_) { _settingsFileMtimeMs = Date.now(); }
+    _dbSettingCache.clear();
     return merged;
   } catch (e) {
     console.warn('Could not write app_settings.json:', e.message);
@@ -2443,23 +2587,32 @@ function sanitizePath(p) {
 }
 
 async function getSettingValue(key) {
+  const cached = _dbSettingCache.get(key);
+  if (cached && (Date.now() - cached.ts) < DB_SETTING_CACHE_TTL_MS) {
+    return cached.val;
+  }
+  let resolved = '';
   if (pool) {
     try {
       const [rows] = await pool.execute('SELECT setting_val FROM app_settings WHERE setting_key = ?', [key]);
       if (rows.length && rows[0].setting_val) {
-        let val = rows[0].setting_val;
-        if (key === 'exportFolder') return sanitizePath(val);
-        return val;
+        resolved = key === 'exportFolder' ? sanitizePath(rows[0].setting_val) : rows[0].setting_val;
+        _dbSettingCache.set(key, { val: resolved, ts: Date.now() });
+        return resolved;
       }
     } catch { }
   }
   const fileSettings = getLocalSettingsFromFile();
   if (fileSettings[key]) {
-    let val = fileSettings[key];
-    if (key === 'exportFolder') return sanitizePath(val);
-    return val;
+    resolved = key === 'exportFolder' ? sanitizePath(fileSettings[key]) : fileSettings[key];
+    _dbSettingCache.set(key, { val: resolved, ts: Date.now() });
+    return resolved;
   }
-  if (key === 'exportFolder') return sanitizePath(process.env.DATA_EXPORT_DIR || '');
+  if (key === 'exportFolder') {
+    resolved = sanitizePath(process.env.DATA_EXPORT_DIR || '');
+    _dbSettingCache.set(key, { val: resolved, ts: Date.now() });
+    return resolved;
+  }
   return '';
 }
 
@@ -2770,12 +2923,14 @@ app.get('/api/db-status', async (req, res) => {
     return res.json({ connected: false, message: 'MySQL disconnected' });
   }
   try {
-    const [rows] = await pool.execute('SELECT DATABASE() AS db, VERSION() AS version');
-    const [appCount] = await pool.execute('SELECT COUNT(*) AS count FROM applications');
-    const [dmCount] = await pool.execute('SELECT COUNT(*) AS count FROM dm_records');
-    const [userCount] = await pool.execute('SELECT COUNT(*) AS count FROM users');
-    const [auditCount] = await pool.execute('SELECT COUNT(*) AS count FROM audit_log');
-    const [sheetCount] = await pool.execute('SELECT COUNT(*) AS count FROM financial_datasheets');
+    const [[rows], [appCount], [dmCount], [userCount], [auditCount], [sheetCount]] = await Promise.all([
+      pool.execute('SELECT DATABASE() AS db, VERSION() AS version'),
+      pool.execute('SELECT COUNT(*) AS count FROM applications'),
+      pool.execute('SELECT COUNT(*) AS count FROM dm_records'),
+      pool.execute('SELECT COUNT(*) AS count FROM users'),
+      pool.execute('SELECT COUNT(*) AS count FROM audit_log'),
+      pool.execute('SELECT COUNT(*) AS count FROM financial_datasheets')
+    ]);
     res.json({
       connected: true,
       database: rows[0].db,
@@ -3048,7 +3203,7 @@ async function autoSyncDiskApplicationsToDb() {
         const files = fs.readdirSync(dir);
         for (const f of files) {
           const fullPath = path.join(dir, f);
-          if (f.includes('All_Applications') && f.endsWith('.xlsx')) {
+          if (f === 'SkyFinserv_All_Applications.xlsx' && dir === (await getSettingValue('exportFolder'))) {
             try {
               const wb = XLSX.readFile(fullPath);
               if (wb.Sheets['MIS Flat Record']) {
@@ -3083,7 +3238,7 @@ async function autoSyncDiskApplicationsToDb() {
               console.warn('[DISK-SYNC] Master excel import notice:', f, err.message);
             }
           }
-          if (f.endsWith('.xlsx') && !f.includes('All_Applications') && !f.includes('Optimized_BT')) {
+          if (f.endsWith('.xlsx') && !f.includes('All_Applications') && !f.includes('Optimized_BT') && !f.includes('Financial_CAM') && !f.includes('Loan_Applications')) {
             try {
               const appData = parseApplicationFromExcelFile(fullPath);
               if (appData && appData.appNo) {
@@ -3183,7 +3338,7 @@ app.get('/api/sync-folder-applications', async (req, res) => {
               const rec = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
               if (rec.appNo) restored.push(rec);
             } catch { }
-          } else if (f.endsWith('.xlsx') && !f.includes('All_Applications') && !f.includes('Optimized_BT')) {
+          } else if (f.endsWith('.xlsx') && !f.includes('All_Applications') && !f.includes('Optimized_BT') && !f.includes('Financial_CAM') && !f.includes('Loan_Applications')) {
             try {
               const rec = parseApplicationFromExcelFile(fullPath);
               if (rec.appNo && !restored.some(r => r.appNo === rec.appNo)) restored.push(rec);
@@ -3208,6 +3363,257 @@ app.post('/api/archive-application', async (req, res) => {
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+
+// ─── Bank Product Policy & Two-Stage Best-Loan Comparison Engine ─────────────
+app.get('/api/bank-products', async (req, res) => {
+  try {
+    if (!pool) return res.json([]);
+    const [rows] = await pool.execute(`
+      SELECT bp.*, b.bank_name, b.bank_code, b.bank_type,
+             lt.full_name AS loan_type_name, lt.short_code AS loan_type_code,
+             pc.category_name
+      FROM bank_products bp
+      LEFT JOIN banks b ON bp.bank_id = b.id
+      LEFT JOIN loan_types_master lt ON bp.loan_type_id = lt.id
+      LEFT JOIN product_categories pc ON bp.product_category_id = pc.id
+      WHERE bp.is_active = 1
+      ORDER BY bp.min_roi ASC, b.bank_name ASC
+    `);
+    res.json(rows);
+  } catch (e) {
+    console.error('GET /api/bank-products error:', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// POST /api/match-loan-offers — Stage 1 Eligibility Filter + Stage 2 Best-Offer Ranking
+app.post('/api/match-loan-offers', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const loanProduct = String(b.loanProduct || '').trim();
+    const dealType = String(b.dealType || 'Fresh').trim();
+    const applicantType = String(b.applicantType || 'Salaried').trim();
+    const residencyStatus = String(b.residencyStatus || 'Indian').trim();
+    const requestedAmount = Number(String(b.requestedAmount || 0).replace(/,/g, '')) || 0;
+    const tenureMonths = Number(b.tenureMonths) || (loanProduct.toLowerCase().includes('home') || loanProduct.toLowerCase().includes('property') ? 180 : 60);
+    const netMonthlyIncome = Number(String(b.netMonthlyIncome || 0).replace(/,/g, '')) || 0;
+    const existingMonthlyEmi = Number(String(b.existingMonthlyEmi || 0).replace(/,/g, '')) || 0;
+    const cibilScore = Number(b.cibilScore) || 0;
+    const propertyMarketValue = Number(String(b.propertyMarketValue || 0).replace(/,/g, '')) || 0;
+    const existingRoi = Number(b.existingRoi) || 0;
+    const existingForeclosurePct = Number(b.existingForeclosurePct) || 0;
+    const sortBy = String(b.sortBy || 'outflow').toLowerCase();
+
+    let policies = [];
+    if (pool) {
+      try {
+        const [rows] = await pool.execute(`
+          SELECT bp.*, b.bank_name, b.bank_code, b.bank_type,
+                 lt.full_name AS loan_type_name, lt.short_code AS loan_type_code,
+                 pc.category_name
+          FROM bank_products bp
+          LEFT JOIN banks b ON bp.bank_id = b.id
+          LEFT JOIN loan_types_master lt ON bp.loan_type_id = lt.id
+          LEFT JOIN product_categories pc ON bp.product_category_id = pc.id
+          WHERE bp.is_active = 1
+          ORDER BY bp.min_roi ASC
+        `);
+        policies = rows || [];
+      } catch (qErr) {
+        console.warn('bank_products query fallback:', qErr.message);
+      }
+    }
+
+    // Filter policies by requested loanProduct if selected (fuzzy match on loan_type_name or product_name)
+    let matchedPolicies = policies;
+    if (loanProduct) {
+      const lp = loanProduct.toLowerCase();
+      const exactOrPartial = policies.filter(p => {
+        const ltName = String(p.loan_type_name || '').toLowerCase();
+        const pName = String(p.product_name || '').toLowerCase();
+        return ltName === lp || ltName.includes(lp) || lp.includes(ltName) || pName.includes(lp);
+      });
+      if (exactOrPartial.length > 0) matchedPolicies = exactOrPartial;
+    }
+
+    // If no DB policies match this specific loan product, provide clean benchmark lender policies so comparison always works
+    if (!matchedPolicies.length) {
+      const isSecured = /home|property|lap|gold|auto|vehicle/i.test(loanProduct);
+      matchedPolicies = [
+        { bank_name: 'SBI', bank_type: 'PSU', loan_type_name: loanProduct || 'Loan', product_name: `SBI ${loanProduct || 'Loan'}`, min_roi: isSecured ? 8.40 : 10.60, max_roi: isSecured ? 9.15 : 12.25, min_loan_amount: 100000, max_loan_amount: isSecured ? 100000000 : 5000000, min_tenure_months: 12, max_tenure_months: isSecured ? 360 : 72, processing_fee_pct: 0.35, min_cibil: 720, min_income: 25000, max_ltv: isSecured ? 80 : 0, max_foir: 55, rate_type: 'Repo-linked (EBLR)', foreclosure_pct: isSecured ? 0 : 2, stamp_legal_pct: isSecured ? 0.55 : 0.20, expected_tat_days: 10, eligible_profiles: 'Salaried,Business / Self-Employed,NRI' },
+        { bank_name: 'HDFC Bank', bank_type: 'Private', loan_type_name: loanProduct || 'Loan', product_name: `HDFC ${loanProduct || 'Loan'}`, min_roi: isSecured ? 8.55 : 10.75, max_roi: isSecured ? 9.40 : 13.00, min_loan_amount: 100000, max_loan_amount: isSecured ? 100000000 : 7500000, min_tenure_months: 12, max_tenure_months: isSecured ? 360 : 60, processing_fee_pct: 0.50, min_cibil: 720, min_income: 30000, max_ltv: isSecured ? 80 : 0, max_foir: 60, rate_type: 'Repo-linked (EBLR)', foreclosure_pct: isSecured ? 0 : 2.5, stamp_legal_pct: isSecured ? 0.80 : 0.25, expected_tat_days: 6, eligible_profiles: 'Salaried,Business / Self-Employed,NRI' },
+        { bank_name: 'ICICI Bank', bank_type: 'Private', loan_type_name: loanProduct || 'Loan', product_name: `ICICI ${loanProduct || 'Loan'}`, min_roi: isSecured ? 8.65 : 10.85, max_roi: isSecured ? 9.50 : 13.50, min_loan_amount: 100000, max_loan_amount: isSecured ? 100000000 : 7500000, min_tenure_months: 12, max_tenure_months: isSecured ? 360 : 60, processing_fee_pct: 0.50, min_cibil: 700, min_income: 25000, max_ltv: isSecured ? 80 : 0, max_foir: 60, rate_type: 'Repo-linked (EBLR)', foreclosure_pct: isSecured ? 0 : 3, stamp_legal_pct: isSecured ? 0.80 : 0.25, expected_tat_days: 5, eligible_profiles: 'Salaried,Business / Self-Employed,NRI' },
+        { bank_name: 'Bajaj Finserv', bank_type: 'NBFC', loan_type_name: loanProduct || 'Loan', product_name: `Bajaj ${loanProduct || 'Loan'}`, min_roi: isSecured ? 9.10 : 11.75, max_roi: isSecured ? 11.50 : 15.00, min_loan_amount: 100000, max_loan_amount: isSecured ? 50000000 : 5000000, min_tenure_months: 12, max_tenure_months: isSecured ? 240 : 60, processing_fee_pct: 1.00, min_cibil: 650, min_income: 20000, max_ltv: isSecured ? 75 : 0, max_foir: 68, rate_type: 'Floating / Fixed', foreclosure_pct: 4.0, stamp_legal_pct: isSecured ? 0.80 : 0.30, expected_tat_days: 3, eligible_profiles: 'Salaried,Business / Self-Employed' }
+      ];
+    }
+
+    const calcEmi = (principal, annualRoi, months) => {
+      if (principal <= 0 || months <= 0) return 0;
+      const r = annualRoi / 12 / 100;
+      if (r <= 0) return Math.round(principal / months);
+      return Math.round(principal * r * Math.pow(1 + r, months) / (Math.pow(1 + r, months) - 1));
+    };
+    const calcLoanFromEmi = (emi, annualRoi, months) => {
+      if (emi <= 0 || months <= 0) return 0;
+      const r = annualRoi / 12 / 100;
+      if (r <= 0) return Math.round(emi * months);
+      return Math.round(emi * (Math.pow(1 + r, months) - 1) / (r * Math.pow(1 + r, months)));
+    };
+
+    const isBT = /bt|balance transfer/i.test(dealType);
+    const eligible = [];
+    const ineligible = [];
+
+    for (const p of matchedPolicies) {
+      const reasons = [];
+      const minRoi = Number(p.min_roi) || 9.0;
+      const maxRoi = Number(p.max_roi) || (minRoi + 1.0);
+      const minAmt = Number(p.min_loan_amount) || 0;
+      const maxAmt = Number(p.max_loan_amount) || 100000000;
+      const minTen = Number(p.min_tenure_months) || 12;
+      const maxTen = Number(p.max_tenure_months) || 360;
+      const pfPct = Number(p.processing_fee_pct) || 0.5;
+      const minCibil = Number(p.min_cibil) || 650;
+      const minInc = Number(p.min_income) || 0;
+      const maxLtv = Number(p.max_ltv) || 0;
+      const maxFoir = Number(p.max_foir) || 60;
+      const foreclosurePct = Number(p.foreclosure_pct ?? (String(p.bank_type).toUpperCase() === 'NBFC' ? 4.0 : 0.0));
+      const stampLegalPct = Number(p.stamp_legal_pct ?? 0.65);
+      const tatDays = Number(p.expected_tat_days ?? (String(p.bank_type).toUpperCase() === 'NBFC' ? 4 : 7));
+      const rateType = p.rate_type || 'Repo-linked (EBLR)';
+      const profiles = String(p.eligible_profiles || 'Salaried,Business / Self-Employed,NRI').toLowerCase();
+
+      // Stage 1: Eligibility Filters
+      if (cibilScore > 0 && cibilScore < minCibil) {
+        reasons.push(`CIBIL ${cibilScore} below min ${minCibil}`);
+      }
+      if (netMonthlyIncome > 0 && minInc > 0 && netMonthlyIncome < minInc) {
+        reasons.push(`Monthly income ₹${netMonthlyIncome.toLocaleString('en-IN')} below min ₹${minInc.toLocaleString('en-IN')}`);
+      }
+      if (requestedAmount > 0 && minAmt > 0 && requestedAmount < minAmt) {
+        reasons.push(`Amount below min ticket ₹${minAmt.toLocaleString('en-IN')}`);
+      }
+      if (requestedAmount > 0 && maxAmt > 0 && requestedAmount > maxAmt) {
+        reasons.push(`Amount exceeds max cap ₹${maxAmt.toLocaleString('en-IN')}`);
+      }
+      if (tenureMonths > 0 && (tenureMonths < minTen || tenureMonths > maxTen)) {
+        reasons.push(`Tenure ${tenureMonths}m outside ${minTen}–${maxTen}m`);
+      }
+      if (residencyStatus === 'NRI' && !profiles.includes('nri')) {
+        reasons.push('NRI profile not supported');
+      }
+
+      // Compute FOIR & LTV max eligible loan
+      let foirEligible = maxAmt;
+      if (netMonthlyIncome > 0) {
+        const maxAllowableEmi = Math.max(0, Math.round((netMonthlyIncome * (maxFoir / 100)) - existingMonthlyEmi));
+        foirEligible = calcLoanFromEmi(maxAllowableEmi, minRoi, tenureMonths);
+      }
+      let ltvEligible = maxAmt;
+      if (propertyMarketValue > 0 && maxLtv > 0) {
+        ltvEligible = Math.round(propertyMarketValue * (maxLtv / 100));
+      }
+      const maxEligibleAmount = Math.max(0, Math.min(maxAmt, foirEligible, ltvEligible));
+      const evalPrincipal = requestedAmount > 0 ? requestedAmount : Math.min(maxEligibleAmount || 1000000, maxAmt);
+
+      const proposedEmi = calcEmi(evalPrincipal, minRoi, tenureMonths);
+      const postLoanFoirPct = netMonthlyIncome > 0
+        ? Math.round(((existingMonthlyEmi + proposedEmi) / netMonthlyIncome) * 1000) / 10
+        : null;
+
+      if (postLoanFoirPct !== null && postLoanFoirPct > maxFoir + 2) {
+        reasons.push(`Post-loan FOIR ${postLoanFoirPct}% exceeds ${maxFoir}% cap`);
+      }
+      if (propertyMarketValue > 0 && maxLtv > 0 && requestedAmount > ltvEligible) {
+        reasons.push(`Requested amount exceeds ${maxLtv}% LTV (₹${ltvEligible.toLocaleString('en-IN')})`);
+      }
+
+      // Stage 2: Cost, Outflow & Net BT Benefit
+      const pfAmount = Math.round(evalPrincipal * (pfPct / 100));
+      const stampLegalAmount = Math.round(evalPrincipal * (stampLegalPct / 100));
+      const totalRepayment = proposedEmi * tenureMonths;
+      const totalOutflow = totalRepayment + pfAmount + stampLegalAmount;
+
+      let netBtBenefit = null;
+      if (isBT && existingRoi > 0 && evalPrincipal > 0) {
+        const oldEmi = calcEmi(evalPrincipal, existingRoi, tenureMonths);
+        const oldTotal = oldEmi * tenureMonths;
+        const oldFcCost = Math.round(evalPrincipal * (existingForeclosurePct / 100));
+        netBtBenefit = (oldTotal - totalRepayment) - (oldFcCost + pfAmount + stampLegalAmount);
+      }
+
+      const offer = {
+        bankName: p.bank_name || 'Bank',
+        bankType: p.bank_type || 'Bank',
+        loanTypeName: p.loan_type_name || loanProduct || 'Loan',
+        productName: p.product_name || p.loan_type_name || 'Standard Loan',
+        categoryName: p.category_name || '',
+        minRoi,
+        maxRoi,
+        rateType,
+        pfPct,
+        pfAmount,
+        stampLegalPct,
+        stampLegalAmount,
+        foreclosurePct,
+        expectedTatDays: tatDays,
+        minCibil,
+        maxFoir,
+        maxLtv,
+        maxEligibleAmount,
+        meetsRequestedAmount: requestedAmount <= 0 || maxEligibleAmount >= requestedAmount,
+        proposedEmi,
+        postLoanFoirPct,
+        totalOutflow,
+        netBtBenefit,
+        eligible: reasons.length === 0,
+        reasons,
+        badges: []
+      };
+
+      if (offer.eligible) eligible.push(offer);
+      else ineligible.push(offer);
+    }
+
+    // Assign headline badges among eligible offers
+    if (eligible.length > 0) {
+      const lowestOutflow = [...eligible].sort((a, b) => a.totalOutflow - b.totalOutflow)[0];
+      const lowestEmi = [...eligible].sort((a, b) => a.proposedEmi - b.proposedEmi)[0];
+      const highestElig = [...eligible].sort((a, b) => b.maxEligibleAmount - a.maxEligibleAmount)[0];
+      const fastestTat = [...eligible].sort((a, b) => a.expectedTatDays - b.expectedTatDays)[0];
+      if (lowestOutflow) lowestOutflow.badges.push('🏆 Best Overall');
+      if (lowestEmi && lowestEmi !== lowestOutflow) lowestEmi.badges.push('💰 Lowest EMI');
+      if (highestElig && highestElig.maxEligibleAmount > 0 && !highestElig.badges.includes('📈 Highest Eligibility')) highestElig.badges.push('📈 Highest Eligibility');
+      if (fastestTat && !fastestTat.badges.includes('⚡ Fastest TAT')) fastestTat.badges.push('⚡ Fastest TAT');
+    }
+
+    // Sort eligible offers
+    eligible.sort((a, b) => {
+      if (sortBy === 'emi') return a.proposedEmi - b.proposedEmi;
+      if (sortBy === 'eligibility') return b.maxEligibleAmount - a.maxEligibleAmount;
+      if (sortBy === 'tat') return a.expectedTatDays - b.expectedTatDays;
+      return a.totalOutflow - b.totalOutflow;
+    });
+
+    res.json({
+      success: true,
+      summary: {
+        totalEvaluated: matchedPolicies.length,
+        eligibleCount: eligible.length,
+        ineligibleCount: ineligible.length,
+        evalPrincipal: requestedAmount,
+        tenureMonths,
+        dealType
+      },
+      eligible,
+      ineligible
+    });
+  } catch (e) {
+    console.error('POST /api/match-loan-offers error:', e);
+    res.status(500).json({ error: e.message });
   }
 });
 
@@ -3264,8 +3670,8 @@ function fitColumnWidths(aoa, minW = 14, maxW = 50) {
 }
 
 const MIS_HEADERS = [
-  'Application #', 'Status', 'Applicant Role', 'Category', 'Loan Product(s) Requested',
-  'Sub Category', 'Requested Amount (₹)', 'Tenure (Months)', 'Purpose', 'Bank Name',
+  'Application #', 'Status', 'Applicant Role', 'Category', 'Loan Category', 'Loan Product(s) Requested',
+  'Sub Category', 'Deal Type', 'CIBIL Score', 'Credit Program', 'Requested Amount (₹)', 'Tenure (Months)', 'Purpose', 'Bank Name',
   'RM Name', 'Connector', 'Submission Date', 'Full Name', 'First Name', 'Middle Name',
   'Last Name', 'Gender', 'DOB', 'Marital Status', 'PAN Number', 'Aadhaar',
   'Contact Number', 'Email', 'Current Address', 'Current City', 'Current State',
@@ -3313,8 +3719,12 @@ function applicationToMisRow(a) {
     a.status || 'Submitted',
     a.applicantRole || a.applicant_role || 'Borrower',
     a.applicantType || a.applicant_type || '',
+    a.loanCategory || a.loan_category || '',
     Array.isArray(a.loanProducts) ? a.loanProducts.join(', ') : (a.loanProducts || ''),
     a.loanSubCategory || '',
+    a.dealType || a.deal_type || '',
+    a.cibilScore || a.cibil_score || '',
+    a.creditProgram || a.credit_program || '',
     a.requestedAmount !== null && a.requestedAmount !== undefined && a.requestedAmount !== '' ? Number(a.requestedAmount) : '',
     a.tenureMonths !== null && a.tenureMonths !== undefined && a.tenureMonths !== '' ? Number(a.tenureMonths) : '',
     a.loanPurpose || '',
@@ -3513,19 +3923,28 @@ async function syncAndSaveMasterExcelFile(appRecord = null) {
     const folder = await getSettingValue('exportFolder');
     if (!folder) return;
 
-    if (!fs.existsSync(folder)) {
-      try { fs.mkdirSync(folder, { recursive: true }); } catch { }
-    }
+    try {
+      await fs.promises.mkdir(folder, { recursive: true });
+    } catch { }
     if (!fs.existsSync(folder)) return;
 
-    // 1. Fetch all applications
+    // 1 & 2. Fetch all applications and DM records in parallel
     let applications = [];
+    let dmRecords = [];
     if (pool) {
-      try {
-        const [appRows] = await pool.execute('SELECT * FROM applications ORDER BY id ASC');
-        applications = (appRows || []).map(rowToApp);
-      } catch (dbErr) {
-        console.warn('[EXCEL] Applications fetch warning:', dbErr.message);
+      const [appRes, dmRes] = await Promise.allSettled([
+        pool.execute('SELECT * FROM applications ORDER BY id ASC'),
+        pool.execute('SELECT * FROM dm_records ORDER BY id ASC')
+      ]);
+      if (appRes.status === 'fulfilled') {
+        applications = (appRes.value[0] || []).map(rowToApp);
+      } else {
+        console.warn('[EXCEL] Applications fetch warning:', appRes.reason?.message);
+      }
+      if (dmRes.status === 'fulfilled') {
+        dmRecords = (dmRes.value[0] || []).map(rowToDmRecord);
+      } else {
+        console.warn('[EXCEL] DM records fetch warning:', dmRes.reason?.message);
       }
     }
     if (!applications.length && typeof memoryApplications !== 'undefined' && Array.isArray(memoryApplications) && memoryApplications.length) {
@@ -3534,33 +3953,29 @@ async function syncAndSaveMasterExcelFile(appRecord = null) {
     if (!applications.length && appRecord) {
       applications = [appRecord];
     }
-
-    // 2. Fetch all DM records
-    let dmRecords = [];
-    if (pool) {
-      try {
-        const [dmRows] = await pool.execute('SELECT * FROM dm_records ORDER BY id ASC');
-        dmRecords = (dmRows || []).map(rowToDmRecord);
-      } catch (dmErr) {
-        console.warn('[EXCEL] DM records fetch warning:', dmErr.message);
-      }
-    }
     if (!dmRecords.length && typeof memoryDmRecords !== 'undefined' && Array.isArray(memoryDmRecords) && memoryDmRecords.length) {
       dmRecords = memoryDmRecords;
     }
 
-    // 3. GENERATE SEPARATE EXCEL WORKBOOK FOR EACH APPLICATION
+    // 3. GENERATE SEPARATE EXCEL WORKBOOK (incremental when single appRecord is passed)
     const validAppFiles = new Set(['skyfinserv_all_applications.xlsx', 'skyfinserv_optimized_bt_worksheet.xlsx']);
+    const targetAppNo = appRecord ? String(appRecord.appNo || appRecord.app_no || '').trim().toLowerCase() : null;
     for (const a of (applications || [])) {
       const safeAppNo = (a.appNo || a.app_no || 'APP_' + Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_');
       if (!safeAppNo) continue;
+      validAppFiles.add(`${safeAppNo}.xlsx`.toLowerCase());
 
-      // Build & Save dedicated separate Excel workbook
+      // When triggered by a single application save/update, only regenerate that application's workbook
+      if (targetAppNo && String(a.appNo || a.app_no || '').trim().toLowerCase() !== targetAppNo) {
+        continue;
+      }
+
+      // Build & Save dedicated separate Excel workbook asynchronously
       try {
         const appWb = buildApplicationWorkbook(a, dmRecords);
         const appExcelFile = path.join(folder, `${safeAppNo}.xlsx`);
-        XLSX.writeFile(appWb, appExcelFile);
-        validAppFiles.add(`${safeAppNo}.xlsx`.toLowerCase());
+        const appBuf = XLSX.write(appWb, { type: 'buffer', bookType: 'xlsx' });
+        await fs.promises.writeFile(appExcelFile, appBuf);
         console.log(`[EXCEL] Generated separate application Excel: ${appExcelFile}`);
       } catch (indivErr) {
         if (indivErr.code === 'EBUSY') {
@@ -3612,10 +4027,11 @@ async function syncAndSaveMasterExcelFile(appRecord = null) {
 
     // Extra sheets (Bank Accounts, Existing Loans, Co-Borrowers) removed per user request
 
-    // Write Master Excel file
+    // Write Master Excel file asynchronously
     const masterExcelFile = path.join(folder, 'SkyFinserv_All_Applications.xlsx');
     try {
-      XLSX.writeFile(wb, masterExcelFile);
+      const masterBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+      await fs.promises.writeFile(masterExcelFile, masterBuf);
       console.log(`[EXCEL] Successfully updated consolidated master file: ${masterExcelFile}`);
     } catch (mErr) {
       if (mErr.code === 'EBUSY') {
@@ -3625,27 +4041,28 @@ async function syncAndSaveMasterExcelFile(appRecord = null) {
       }
     }
 
-
-    // 5. Clean up redundant application files and old legacy pattern files
-    try {
-      const existingFiles = fs.readdirSync(folder);
-      for (const f of existingFiles) {
-        const lower = f.toLowerCase();
-        if (validAppFiles.has(lower) || lower.startsWith('skyfinserv_financial_cam_') || lower === 'app_settings.json') continue;
-        if (lower.endsWith('.json') && lower !== 'app_settings.json') {
-          try {
-            fs.unlinkSync(path.join(folder, f));
-            console.log(`[CLEANUP] Deleted redundant JSON file: ${f}`);
-          } catch {}
-        } else if (lower.startsWith('skyfinserv_master_application_')) {
-          try {
-            fs.unlinkSync(path.join(folder, f));
-            console.log(`[CLEANUP] Deleted old legacy pattern file: ${f}`);
-          } catch {}
+    // 5. Clean up redundant application files and old legacy pattern files (only during full sync)
+    if (!targetAppNo) {
+      try {
+        const existingFiles = await fs.promises.readdir(folder);
+        for (const f of existingFiles) {
+          const lower = f.toLowerCase();
+          if (validAppFiles.has(lower) || lower.startsWith('skyfinserv_financial_cam_') || lower === 'app_settings.json') continue;
+          if (lower.endsWith('.json') && lower !== 'app_settings.json') {
+            try {
+              await fs.promises.unlink(path.join(folder, f));
+              console.log(`[CLEANUP] Deleted redundant JSON file: ${f}`);
+            } catch {}
+          } else if (lower.startsWith('skyfinserv_master_application_')) {
+            try {
+              await fs.promises.unlink(path.join(folder, f));
+              console.log(`[CLEANUP] Deleted old legacy pattern file: ${f}`);
+            } catch {}
+          }
         }
+      } catch (cleanErr) {
+        console.warn('[CLEANUP] Directory cleanup warning:', cleanErr.message);
       }
-    } catch (cleanErr) {
-      console.warn('[CLEANUP] Directory cleanup warning:', cleanErr.message);
     }
   } catch (err) {
     console.warn('[EXCEL] Master archive error:', err.message);
@@ -3805,11 +4222,14 @@ async function autoArchiveDatasheetToFolder(datasheet, applicationId) {
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(uwRows), 'Underwriting Matrix');
     }
 
-    // Write Excel Files
+    // Write Excel Files (serialize once, write both concurrently)
+    const excelBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
     const excelFile = path.join(folder, `SkyFinserv_Financial_CAM_${safeAppId}.xlsx`);
-    XLSX.writeFile(wb, excelFile);
     const latestExcelFile = path.join(folder, 'SkyFinserv_Financial_CAM_Latest.xlsx');
-    XLSX.writeFile(wb, latestExcelFile);
+    await Promise.all([
+      fs.promises.writeFile(excelFile, excelBuf),
+      fs.promises.writeFile(latestExcelFile, excelBuf)
+    ]);
   } catch (err) {
     console.warn('Datasheet auto-archive warning:', err.message);
   }
@@ -3837,13 +4257,7 @@ function getLocalIpAddress() {
 // ─── Boot ─────────────────────────────────────────────────────────────────────
 async function startServer(targetPort = PORT) {
   await setupDatabase();
-  try {
-    await autoSyncDiskApplicationsToDb();
-    await syncAndSaveMasterExcelFile();
-  } catch (syncErr) {
-    console.warn('[BOOT] Initial Excel sync warning:', syncErr.message);
-  }
-  return new Promise((resolve, reject) => {
+  const started = await new Promise((resolve, reject) => {
     const tryListen = (p) => {
       const server = app.listen(p, '0.0.0.0', () => {
         const actualPort = server.address().port;
@@ -3865,6 +4279,18 @@ async function startServer(targetPort = PORT) {
     };
     tryListen(targetPort);
   });
+
+  // Run initial disk/Excel sync in the background so server & Electron UI boot immediately
+  setImmediate(async () => {
+    try {
+      await autoSyncDiskApplicationsToDb();
+      await syncAndSaveMasterExcelFile();
+    } catch (syncErr) {
+      console.warn('[BOOT] Initial Excel sync warning:', syncErr.message);
+    }
+  });
+
+  return started;
 }
 
 if (require.main === module) {

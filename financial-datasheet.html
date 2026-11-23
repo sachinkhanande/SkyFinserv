@@ -5,6 +5,7 @@
   <meta charset="UTF-8">
   <title>SkyFinserv — Financial Datasheet & Underwriting CAM Matrix</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link
     href="https://fonts.googleapis.com/css2?family=Fraunces:wght@600;700&family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@500;600;700&display=swap"
     rel="stylesheet">
@@ -401,7 +402,7 @@
       background-color: #edf2f7;
     }
   </style>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script defer src="/lib/xlsx.full.min.js"></script>
 </head>
 
 <body>
@@ -425,9 +426,14 @@
           calculations.</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <div id="standalone-fd-type-toggle" style="display:inline-flex;align-items:center;background:#e2e8f0;border-radius:6px;padding:2px;gap:2px;">
-          <button type="button" id="btn-fd-type-biz" class="btn btn-ghost" style="padding:5px 10px;font-size:12px;font-weight:700;border-radius:4px;" onclick="setStandaloneBorrowerType('Business')">🏢 Business</button>
-          <button type="button" id="btn-fd-type-sal" class="btn btn-ghost" style="padding:5px 10px;font-size:12px;font-weight:700;border-radius:4px;" onclick="setStandaloneBorrowerType('Salaried')">💼 Salaried</button>
+        <div id="standalone-fd-type-toggle"
+          style="display:inline-flex;align-items:center;background:#e2e8f0;border-radius:6px;padding:2px;gap:2px;">
+          <button type="button" id="btn-fd-type-biz" class="btn btn-ghost"
+            style="padding:5px 10px;font-size:12px;font-weight:700;border-radius:4px;"
+            onclick="setStandaloneBorrowerType('Business')">🏢 Business</button>
+          <button type="button" id="btn-fd-type-sal" class="btn btn-ghost"
+            style="padding:5px 10px;font-size:12px;font-weight:700;border-radius:4px;"
+            onclick="setStandaloneBorrowerType('Salaried')">💼 Salaried</button>
         </div>
         <select id="standalone-fd-app-picker"
           style="padding:6px 10px;border-radius:6px;border:1.5px solid var(--line);font-size:12px;font-weight:700;color:var(--navy);background:#fff;max-width:240px;"

@@ -37,6 +37,8 @@ async function createWindow() {
     height: 850,
     minWidth: 1024,
     minHeight: 700,
+    show: false,
+    backgroundColor: '#0D1B2A',
     title: 'SkyFinserv — Loan Application Portal',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -45,12 +47,22 @@ async function createWindow() {
     },
     autoHideMenuBar: false,
   };
-  if (require('fs').existsSync(path.join(__dirname, 'assets', 'icon.ico'))) {
-    windowConfig.icon = path.join(__dirname, 'assets', 'icon.ico');
+  const iconPath = path.join(__dirname, 'assets', 'icon.ico');
+  if (fs.existsSync(iconPath)) {
+    windowConfig.icon = iconPath;
   }
 
-  // Create native browser window
+  // Create native browser window (shown smoothly once first paint is ready)
   mainWindow = new BrowserWindow(windowConfig);
+  const showFallback = setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      mainWindow.show();
+    }
+  }, 3000);
+  mainWindow.once('ready-to-show', () => {
+    clearTimeout(showFallback);
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+  });
 
   // Custom application menu
   const menuTemplate = [
@@ -90,7 +102,6 @@ async function createWindow() {
         {
           label: 'About SkyFinserv Desktop',
           click: () => {
-            const { dialog } = require('electron');
             dialog.showMessageBox(mainWindow, {
               type: 'info',
               title: 'SkyFinserv Desktop',
@@ -159,9 +170,7 @@ ipcMain.handle('file:writeExport', async (event, { filePath, folderPath, fileNam
     }
 
     const dir = path.dirname(finalPath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
+    await fs.promises.mkdir(dir, { recursive: true });
 
     let buffer;
     if (isBase64) {
@@ -185,15 +194,15 @@ ipcMain.handle('file:writeExport', async (event, { filePath, folderPath, fileNam
 ipcMain.handle('shell:openPath', async (event, targetPath) => {
   try {
     if (!targetPath) return { success: false, error: 'No path specified.' };
-    if (fs.existsSync(targetPath)) {
-      const stat = fs.statSync(targetPath);
+    try {
+      const stat = await fs.promises.stat(targetPath);
       if (stat.isDirectory()) {
         await shell.openPath(targetPath);
       } else {
         shell.showItemInFolder(targetPath);
       }
       return { success: true };
-    } else {
+    } catch {
       return { success: false, error: 'Path does not exist.' };
     }
   } catch (err) {

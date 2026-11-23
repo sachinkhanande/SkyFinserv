@@ -5,6 +5,7 @@
   <meta charset="UTF-8" />
   <title>SkyFinserv — Loan Application Portal</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link
     href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Inter:wght@300;400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
     rel="stylesheet">
@@ -4501,7 +4502,7 @@
       background: var(--paper-dim);
     }
   </style>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script defer src="/lib/xlsx.full.min.js"></script>
 </head>
 
 <body>
@@ -4806,20 +4807,43 @@
     }
     window.onSelectBankProduct = onSelectBankProduct;
 
-    // ── Loan Product → Sub-Categories (user editable, stored per product in localStorage) ──
+    // ── Loan Selection Parameters (from SkyFinserv Loan Selection Guide) ──
+    const DEFAULT_LOAN_CATEGORIES = [
+      'Secured',
+      'Unsecured',
+      'Retail',
+      'SME / MSME',
+      'Corporate / Commercial',
+      'Government Scheme'
+    ];
+    const DEFAULT_DEAL_TYPES = [
+      'Fresh',
+      'Balance Transfer (BT)',
+      'Top-Up',
+      'BT + Top-Up'
+    ];
+    const DEFAULT_CREDIT_PROGRAMS = [
+      'ITR / Audited Financials',
+      'Salary Slip',
+      'Banking Surrogate (ABB)',
+      'GST Turnover',
+      'Low-LTV / Assessed Income (LIP)'
+    ];
+
+    // ── Loan Product → Sub-Categories (74 built-in sub-products, user editable per product) ──
     const DEFAULT_PRODUCT_SUBCATEGORIES = {
-      'Home Loan': ['Home Purchase', 'Plot Loan', 'Construction Loan', 'Balance Transfer', 'Top-Up Loan', 'Home Improvement / Renovation'],
-      'Personal Loan': ['Salaried Personal Loan', 'Self-Employed Personal Loan', 'Balance Transfer', 'Top-Up Loan', 'Pre-Approved Offer'],
-      'Business Loan': ['Unsecured Business Term Loan', 'Secured Business Loan', 'Balance Transfer', 'Top-Up Loan', 'Machinery / Equipment Loan'],
-      'Loan Against Property': ['Residential LAP', 'Commercial LAP', 'Industrial LAP', 'Lease Rental Discounting (LRD)', 'Balance Transfer', 'Top-Up Loan'],
+      'Home Loan': ['Home Purchase', 'Plot Loan', 'Construction Loan', 'Plot + Construction', 'Balance Transfer', 'Top-Up Loan', 'BT + Top-Up', 'Home Improvement / Renovation', 'NRI Home Loan'],
+      'Personal Loan': ['Salaried Personal Loan', 'Self-Employed Personal Loan', 'Doctor / CA Professional Loan', 'Debt Consolidation', 'Overdraft Personal Loan', 'Balance Transfer', 'Top-Up Loan', 'Pre-Approved Offer'],
+      'Business Loan': ['Unsecured Business Term Loan', 'Secured Business Loan', 'Professional Loan (CA/Doctor/Architect)', 'GST-Based Business Loan', 'Bill / Invoice Discounting', 'POS / Merchant Cash Advance', 'Machinery / Equipment Loan', 'Balance Transfer', 'Top-Up Loan'],
+      'Loan Against Property': ['Residential LAP', 'Commercial LAP', 'Industrial LAP', 'Plot / Land LAP', 'Commercial Property Purchase (CPP)', 'Lease Rental Discounting (LRD)', 'Balance Transfer', 'Top-Up Loan', 'BT + Top-Up'],
       'Auto Loan': ['New Car Loan', 'Used Car Loan', 'Car Refinance', 'Two-Wheeler Loan'],
       'Commercial Vehicle Loan': ['New Vehicle', 'Used Vehicle', 'Refinance', 'Balance Transfer'],
-      'Gold Loan': ['Jewellery Gold Loan', 'Agri Gold Loan', 'Business Gold Loan'],
-      'Education Loan': ['Domestic Education', 'Abroad Education'],
-      'Cash Credit / Working Credit': ['Cash Credit (CC)', 'Working Capital Term Loan', 'Stock & Debtors Finance'],
-      'DropLine Over Draft': ['OD against Property', 'OD against FD / Securities'],
+      'Gold Loan': ['Jewellery Gold Loan', 'Agri Gold Loan', 'Business Gold Loan', 'Gold Overdraft', 'Bullet Repayment Gold Loan'],
+      'Education Loan': ['Domestic Education', 'Abroad Education', 'Secured Education Loan (Collateral)', 'Unsecured Education Loan'],
+      'Cash Credit / Working Credit': ['Cash Credit (CC)', 'Working Capital Term Loan', 'Stock & Debtors Finance', 'Letter of Credit (LC)', 'Bank Guarantee (BG)', 'Export / Packing Credit'],
+      'DropLine Over Draft': ['OD against Property', 'OD against FD / Securities', 'Unsecured Business OD', 'OD against Mutual Funds / Shares'],
       'Medical Equipment Loan': ['New Equipment', 'Used Equipment', 'Clinic / Hospital Setup'],
-      'Govt. Loan MSME': ['CGTMSE', 'PMEGP', 'Mudra (Shishu / Kishor / Tarun)', 'Stand-Up India'],
+      'Govt. Loan MSME': ['CGTMSE', 'PMEGP', 'Mudra (Shishu / Kishor / Tarun)', 'Stand-Up India', 'ECLGS', 'CMEGP / State Subsidy Scheme'],
       'Project Loan': ['Term Loan', 'Working Capital', 'Construction Finance']
     };
 
@@ -4886,6 +4910,150 @@
       const old = document.getElementById('sf-subcat-overlay');
       if (old) old.remove();
     }
+    // ── Two-Stage Best-Loan Comparison & Ranking Modal (Stage 1 Eligibility + Stage 2 Offer Ranking) ──
+    function closeLoanOfferMatcher() {
+      const el = document.getElementById('sf-offer-matcher-overlay');
+      if (el) el.remove();
+    }
+    window.closeLoanOfferMatcher = closeLoanOfferMatcher;
+
+    async function openLoanOfferMatcher(sortBy = 'outflow') {
+      const F = state.form || emptyForm();
+      const existingEmiSum = (Array.isArray(F.existingLoans) ? F.existingLoans : []).reduce((acc, l) => {
+        if (l && String(l.status || 'Open').toLowerCase() !== 'closed') {
+          return acc + (Number(String(l.emi || 0).replace(/,/g, '')) || 0);
+        }
+        return acc;
+      }, 0) || (Number(String(F.existingEmi || 0).replace(/,/g, '')) || 0);
+
+      const netMonthly = Number(String(F.netIncome || 0).replace(/,/g, '')) ||
+        Math.round((Number(String(F.annualIncome || 0).replace(/,/g, '')) || 0) / 12) ||
+        Number(String(F.grossIncome || 0).replace(/,/g, '')) || 0;
+
+      const payload = {
+        loanProduct: (F.loanProducts && F.loanProducts[0]) || '',
+        loanCategory: F.loanCategory || '',
+        dealType: F.dealType || 'Fresh',
+        applicantType: F.applicantType || 'Salaried',
+        residencyStatus: F.residencyStatus || 'Indian',
+        requestedAmount: Number(String(F.requestedAmount || 0).replace(/,/g, '')) || 0,
+        tenureMonths: Number(F.tenureMonths) || 180,
+        netMonthlyIncome: netMonthly,
+        existingMonthlyEmi: existingEmiSum,
+        cibilScore: Number(F.cibilScore) || 0,
+        creditProgram: F.creditProgram || '',
+        propertyMarketValue: Number(String((F.propertyDetails && F.propertyDetails.marketValue) || 0).replace(/,/g, '')) || 0,
+        sortBy
+      };
+
+      closeLoanOfferMatcher();
+      const overlay = document.createElement('div');
+      overlay.id = 'sf-offer-matcher-overlay';
+      overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.6);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px;';
+      overlay.onclick = (e) => { if (e.target === overlay) closeLoanOfferMatcher(); };
+      overlay.innerHTML = '<div style="background:#fff;border-radius:14px;padding:30px 40px;font-weight:700;color:#0f172a;box-shadow:0 20px 50px rgba(0,0,0,.3);">🔍 Evaluating bank policies &amp; ranking offers…</div>';
+      document.body.appendChild(overlay);
+
+      try {
+        const res = await fetch('/api/match-loan-offers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || 'Comparison failed');
+
+        const fmtINR = (n) => n !== null && n !== undefined && !isNaN(Number(n)) ? '₹' + Math.round(Number(n)).toLocaleString('en-IN') : '—';
+        const sortBtn = (key, label) => `<button type="button" onclick="openLoanOfferMatcher('${key}')" style="padding:5px 11px;border-radius:6px;font-size:11.5px;font-weight:700;cursor:pointer;border:1px solid ${sortBy === key ? '#0f766e' : '#cbd5e1'};background:${sortBy === key ? '#0f766e' : '#fff'};color:${sortBy === key ? '#fff' : '#334155'};">${label}</button>`;
+
+        const eligibleRows = (data.eligible || []).map((o, idx) => `
+          <tr style="border-bottom:1px solid #e2e8f0;background:${idx === 0 ? '#f0fdf4' : (idx % 2 ? '#f8fafc' : '#fff')};">
+            <td style="padding:9px 10px;">
+              <div style="font-weight:800;color:#0f172a;font-size:13px;">${escapeHtml(o.bankName)}</div>
+              <div style="font-size:11px;color:#475569;">${escapeHtml(o.productName)} · <span style="color:#64748b;">${escapeHtml(o.rateType)}</span></div>
+              ${o.badges && o.badges.length ? `<div style="margin-top:3px;display:flex;gap:4px;flex-wrap:wrap;">${o.badges.map(b => `<span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;background:#fef3c7;color:#92400e;">${escapeHtml(b)}</span>`).join('')}</div>` : ''}
+            </td>
+            <td style="padding:9px 8px;text-align:center;font-weight:700;color:#0f766e;">${o.minRoi.toFixed(2)}%</td>
+            <td style="padding:9px 8px;text-align:right;font-weight:700;">
+              <div>${fmtINR(o.maxEligibleAmount)}</div>
+              <div style="font-size:10.5px;color:${o.meetsRequestedAmount ? '#059669' : '#d97706'};">${o.meetsRequestedAmount ? '✓ Meets Req.' : 'Partial Match'}</div>
+            </td>
+            <td style="padding:9px 8px;text-align:right;font-weight:800;color:#1e3a5f;">${fmtINR(o.proposedEmi)}<div style="font-size:10.5px;font-weight:600;color:#64748b;">${o.postLoanFoirPct !== null ? 'FOIR: ' + o.postLoanFoirPct + '%' : 'FOIR cap: ' + o.maxFoir + '%'}</div></td>
+            <td style="padding:9px 8px;text-align:right;font-weight:700;color:#0f172a;">${fmtINR(o.totalOutflow)}<div style="font-size:10.5px;color:#64748b;">PF ${o.pfPct}% (${fmtINR(o.pfAmount)})</div></td>
+            <td style="padding:9px 8px;text-align:center;font-size:11.5px;"><div>FC: <b>${o.foreclosurePct}%</b></div><div style="color:#64748b;">TAT: ${o.expectedTatDays}d</div></td>
+            <td style="padding:9px 8px;text-align:center;">
+              <button type="button" onclick="applyMatchedBankOffer('${escapeHtml(o.bankName)}','${escapeHtml(o.loanTypeName)}')" style="padding:6px 11px;border:none;border-radius:6px;background:#2563eb;color:#fff;font-size:11.5px;font-weight:700;cursor:pointer;white-space:nowrap;">✓ Select</button>
+            </td>
+          </tr>`).join('');
+
+        const ineligibleRows = (data.ineligible || []).map(o => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-bottom:1px solid #fee2e2;font-size:12px;">
+            <div><strong>${escapeHtml(o.bankName)}</strong> — ${escapeHtml(o.productName)} (${o.minRoi.toFixed(2)}%)</div>
+            <div style="color:#b91c1c;font-weight:600;">${escapeHtml((o.reasons || []).join(' • '))}</div>
+          </div>`).join('');
+
+        overlay.innerHTML = `
+          <div style="background:#fff;border-radius:14px;width:980px;max-width:96vw;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 24px 60px rgba(0,0,0,.35);overflow:hidden;">
+            <div style="padding:14px 20px;background:linear-gradient(135deg,#0f172a,#0f766e);color:#fff;display:flex;justify-content:space-between;align-items:center;">
+              <div>
+                <div style="font-size:16px;font-weight:800;">🏦 Best Bank &amp; Loan Offer Comparison Engine</div>
+                <div style="font-size:12px;opacity:.9;margin-top:2px;">Product: <b>${escapeHtml(payload.loanProduct || 'All Products')}</b> · Deal: <b>${escapeHtml(payload.dealType)}</b> · Req: <b>${fmtINR(payload.requestedAmount)}</b> · Tenure: <b>${payload.tenureMonths}m</b> · CIBIL: <b>${payload.cibilScore || 'N/A'}</b> · Income: <b>${fmtINR(payload.netMonthlyIncome)}/m</b></div>
+              </div>
+              <button type="button" onclick="closeLoanOfferMatcher()" style="border:none;background:transparent;color:#fff;font-size:22px;cursor:pointer;">✕</button>
+            </div>
+            <div style="padding:10px 20px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <div style="font-size:12.5px;font-weight:700;color:#334155;">Stage 1 Qualified: <span style="color:#059669;">${data.summary.eligibleCount} Eligible</span> · <span style="color:#dc2626;">${data.summary.ineligibleCount} Filtered Out</span></div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-size:11.5px;color:#64748b;font-weight:600;">Rank by:</span>
+                ${sortBtn('outflow', 'Lowest Total Outflow')}
+                ${sortBtn('emi', 'Lowest EMI')}
+                ${sortBtn('eligibility', 'Highest Eligibility')}
+                ${sortBtn('tat', 'Fastest TAT')}
+              </div>
+            </div>
+            <div style="padding:14px 20px;overflow:auto;flex:1;">
+              ${data.eligible.length ? `
+                <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+                  <thead>
+                    <tr style="background:#0f172a;color:#fff;text-align:left;">
+                      <th style="padding:8px 10px;">Bank / Product &amp; Rate Type</th>
+                      <th style="padding:8px;text-align:center;">Min ROI</th>
+                      <th style="padding:8px;text-align:right;">1. Eligibility Match</th>
+                      <th style="padding:8px;text-align:right;">3. EMI &amp; Post-FOIR</th>
+                      <th style="padding:8px;text-align:right;">2. Total Outflow</th>
+                      <th style="padding:8px;text-align:center;">4. Exit &amp; TAT</th>
+                      <th style="padding:8px;text-align:center;">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>${eligibleRows}</tbody>
+                </table>` : `<div style="padding:20px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;font-weight:600;">No bank policies passed all Stage 1 eligibility filters. Review the reasons below to adjust tenure, CIBIL, or deal structure.</div>`}
+              ${data.ineligible.length ? `
+                <details style="margin-top:14px;border:1px solid #fecaca;border-radius:8px;background:#fff5f5;overflow:hidden;">
+                  <summary style="padding:9px 14px;font-weight:700;font-size:12.5px;color:#991b1b;cursor:pointer;">⚠️ Ineligible / Filtered-Out Banks (${data.ineligible.length}) — click to view reasons</summary>
+                  <div>${ineligibleRows}</div>
+                </details>` : ''}
+            </div>
+          </div>`;
+      } catch (err) {
+        closeLoanOfferMatcher();
+        showToast('Offer comparison failed: ' + err.message, 'error');
+      }
+    }
+    window.openLoanOfferMatcher = openLoanOfferMatcher;
+
+    function applyMatchedBankOffer(bankName, loanProductName) {
+      if (!state.form) return;
+      if (bankName) state.form.branch = bankName;
+      if (loanProductName) {
+        state.form.loanProducts = [loanProductName];
+        syncSubCategory();
+      }
+      closeLoanOfferMatcher();
+      showToast(`Selected ${bankName} (${loanProductName}) into application!`, 'success');
+      render();
+    }
+    window.applyMatchedBankOffer = applyMatchedBankOffer;
+
     function openSubCategoryManager() {
       if (!state.form) return;
       const product = (state.form.loanProducts || [])[0] || '';
@@ -5205,8 +5373,12 @@
         rmName: '',
         applicantRole: 'Borrower',
         applicantType: 'Salaried',
+        loanCategory: '',
         loanProducts: [],
         loanSubCategory: '',
+        dealType: 'Fresh',
+        cibilScore: '',
+        creditProgram: '',
         assignedProduct: '',
         requestedAmount: '',
         tenureMonths: '',
@@ -5296,15 +5468,22 @@
       };
     }
 
+    let _lastRenderedView = null;
     function render() {
       try {
         const activeEl = document.activeElement;
         const activeId = activeEl ? activeEl.id : null;
         const selStart = (activeEl && typeof activeEl.selectionStart === 'number') ? activeEl.selectionStart : null;
         const selEnd = (activeEl && typeof activeEl.selectionEnd === 'number') ? activeEl.selectionEnd : null;
+        const sameView = _lastRenderedView === state.view;
+        const prevScrollY = sameView ? window.scrollY : 0;
+        _lastRenderedView = state.view;
 
         document.getElementById('root').innerHTML = renderRoot();
         attachHandlers();
+        if (sameView && prevScrollY > 0) {
+          window.scrollTo(0, prevScrollY);
+        }
 
         if (activeId) {
           const restoredEl = document.getElementById(activeId);
@@ -5660,7 +5839,10 @@
 
       <!-- ── SECTION 1: Application Information ── -->
       <div class="spf-section" data-section="app-info">
-        <div class="spf-section-title">1. Application Information</div>
+        <div class="spf-section-title" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span>1. Application Information &amp; Loan Selection Parameters</span>
+          <button type="button" class="btn btn-primary btn-sm" onclick="openLoanOfferMatcher()" style="background:linear-gradient(135deg,#0f766e,#0d9488);border:none;font-size:12px;font-weight:700;padding:6px 14px;border-radius:7px;box-shadow:0 2px 6px rgba(15,118,110,0.28);">🔍 Compare Best Bank Offers</button>
+        </div>
         <div class="spf-grid3">
           <div class="spf-field">
             <label class="spf-label">Application Unique ID / App No. *</label>
@@ -5738,6 +5920,30 @@
             <input class="spf-input" type="number" data-f="tenureMonths" value="${F.tenureMonths || ''}" placeholder="e.g. 60 for 5 Years" oninput="const y = Math.round(Number(this.value)/12*10)/10; const prev = document.getElementById('tenure-calc-preview'); if(prev) prev.innerText = this.value ? y + ' Yrs' : '';"/>
           </div>
           <div class="spf-field"><label class="spf-label">Loan Purpose</label><input class="spf-input" data-f="loanPurpose" value="${F.loanPurpose || ''}" placeholder="e.g. Purchase / Expansion"/></div>
+          <div class="spf-field">
+            <label class="spf-label">Loan Category</label>
+            <select class="spf-input" data-f="loanCategory">
+              <option value="">Select Loan Category…</option>
+              ${DEFAULT_LOAN_CATEGORIES.map(c => `<option value="${escapeHtml(c)}" ${F.loanCategory === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="spf-field">
+            <label class="spf-label">Deal / Transaction Type</label>
+            <select class="spf-input" data-f="dealType">
+              ${DEFAULT_DEAL_TYPES.map(dt => `<option value="${escapeHtml(dt)}" ${(F.dealType || 'Fresh') === dt ? 'selected' : ''}>${escapeHtml(dt)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="spf-field">
+            <label class="spf-label">CIBIL / Credit Score <span style="font-weight:600;color:#0f766e;font-size:10.5px;">(300–900)</span></label>
+            <input class="spf-input" type="number" min="300" max="900" data-f="cibilScore" value="${F.cibilScore || ''}" placeholder="e.g. 750"/>
+          </div>
+          <div class="spf-field">
+            <label class="spf-label">Credit / Income Program</label>
+            <select class="spf-input" data-f="creditProgram">
+              <option value="">Select Program…</option>
+              ${DEFAULT_CREDIT_PROGRAMS.map(cp => `<option value="${escapeHtml(cp)}" ${F.creditProgram === cp ? 'selected' : ''}>${escapeHtml(cp)}</option>`).join('')}
+            </select>
+          </div>
         </div>
       </div>
 
@@ -6407,12 +6613,16 @@
     }
     window.renderSearchResultsHtml = renderSearchResultsHtml;
 
+    let _masterSearchTimer = null;
     function handleMasterAppSearchInput(val) {
       state.masterSearchQuery = val;
       const clearBtn = document.getElementById('master-app-search-clear-btn');
       if (clearBtn) clearBtn.style.display = val ? 'block' : 'none';
-      const container = document.getElementById('spf-search-results');
-      if (container) container.innerHTML = renderSearchResultsHtml(val);
+      clearTimeout(_masterSearchTimer);
+      _masterSearchTimer = setTimeout(() => {
+        const container = document.getElementById('spf-search-results');
+        if (container) container.innerHTML = renderSearchResultsHtml(state.masterSearchQuery);
+      }, 120);
     }
     window.handleMasterAppSearchInput = handleMasterAppSearchInput;
 
@@ -6573,10 +6783,13 @@
         state.applications = (state.applications || []).filter(a => String(a.id) !== String(id) && a.appNo !== appNo);
         setLocalApplications(state.applications);
 
-        // Also clean from Data Manager records if present
+        // Also clean from Data Manager records and unlink Financial Datasheet (CAM) if pointing to deleted app
         if (state.dmData) {
           state.dmData = state.dmData.filter(d => d.appId !== appNo && String(d.id) !== String(id));
           setLocalDmData(state.dmData);
+        }
+        if (state.fdData && state.fdData.selectedAppId && (String(state.fdData.selectedAppId) === String(appNo) || String(state.fdData.selectedAppId) === String(id))) {
+          state.fdData.selectedAppId = '';
         }
 
         // Automatically refresh and clear all form data to clean blank state
@@ -6646,8 +6859,12 @@
         rmName: F.rmName || '',
         applicantRole: F.applicantRole || 'Borrower',
         applicantType: F.applicantType || 'Salaried',
+        loanCategory: F.loanCategory || '',
         loanProducts: F.loanProducts || [],
         loanSubCategory: F.loanSubCategory || '',
+        dealType: F.dealType || 'Fresh',
+        cibilScore: F.cibilScore || '',
+        creditProgram: F.creditProgram || '',
         loanPurpose: F.loanPurpose || '',
         requestedAmount: F.requestedAmount ? String(F.requestedAmount).replace(/,/g, '') : '',
         tenureMonths: F.tenureMonths || '',
@@ -6745,16 +6962,17 @@
           showToast(`Application ${F.appNo} saved successfully!`, 'success');
         }
 
+        // Server POST/PUT /api/applications already auto-syncs dm_records and archives the Excel file on disk;
+        // refresh state.dmData from server (or update local fallback if offline) without redundant disk rebuilds
         const mappedDm = appToDmPayload(saved || record);
         if (!state.dmData) state.dmData = [];
         const dmIdx = state.dmData.findIndex(r => String(r.appId || '').toLowerCase() === String(record.appNo).toLowerCase());
         if (dmIdx !== -1) {
-          state.dmData[dmIdx] = { ...state.dmData[dmIdx], ...mappedDm };
-          try { if (state.dmData[dmIdx].id) updateDmRecord(state.dmData[dmIdx].id, mappedDm).catch(() => { }); } catch (_) { }
+          state.dmData[dmIdx] = { ...state.dmData[dmIdx], ...mappedDm, id: state.dmData[dmIdx].id };
         } else {
           state.dmData.unshift(mappedDm);
-          try { createDmRecord(mappedDm).catch(() => { }); } catch (_) { }
         }
+        loadDmRecords().catch(() => { });
         setLocalDmData(state.dmData);
         setLocalApplications(state.applications);
 
@@ -6763,15 +6981,6 @@
           state.fdData.selectedAppId = record.appNo || (saved && saved.appNo);
           try { fdFetchApplicationData(state.fdData.selectedAppId, true); } catch (_) { }
         }
-
-        // Archive application to export folder on any drive immediately
-        try {
-          fetch('/api/archive-application', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(saved || record)
-          }).catch(() => { });
-        } catch (_) { }
 
       } catch (e) {
         showToast('Save failed: ' + (e.message || 'Error'), 'error');
@@ -6819,8 +7028,10 @@
     function removeBankRepeater(i) {
       if (state.form.bankAccounts.length > 1) {
         state.form.bankAccounts.splice(i, 1);
-        render();
+      } else {
+        state.form.bankAccounts[0] = { bankName: '', accountType: 'Savings', accountNumber: '', ifsc: '', branch: '', openingYear: '', avgBalance: '', creditCard: '' };
       }
+      render();
     }
 
     function addLoanRepeater() {
@@ -6832,8 +7043,10 @@
     function removeLoanRepeater(i) {
       if (state.form.existingLoans.length > 1) {
         state.form.existingLoans.splice(i, 1);
-        render();
+      } else {
+        state.form.existingLoans[0] = { institution: '', loanType: 'Personal Loan', loanAmount: '', outstandingAmount: '', emi: '', tenureMonths: '', monthsPaid: '', startDate: '', status: 'Open' };
       }
+      render();
     }
 
     function spfSearch(q) {
@@ -6841,257 +7054,6 @@
       document.querySelectorAll('.spf-section').forEach(s => {
         s.classList.toggle('hidden', !!query && !s.textContent.toLowerCase().includes(query));
       });
-    }
-
-    function f(field) { return state.form[field] ?? ''; }
-    function err(field) { return state.errors[field] ? `<div class="error-msg">${state.errors[field]}</div>` : ''; }
-    function ec(field) { return state.errors[field] ? 'error' : ''; }
-
-    function renderStepFields(step) {
-      const F = state.form;
-      if (step === 0) {
-        return `
-      <div class="modal-section-title" style="margin-top:0;">Loan Requirement</div>
-      <div class="grid2">
-        <div class="field">
-          <label class="field-label">Applying As</label>
-          <select data-f="applicantRole" class="${ec('applicantRole')}">
-            <option value="">Select…</option>
-            ${APPLICANT_ROLES.map(o => `<option ${F.applicantRole === o ? 'selected' : ''}>${o}</option>`).join('')}
-          </select>${err('applicantRole')}
-        </div>
-        <div class="field">
-          <label class="field-label">Applicant Type</label>
-          <div class="card-radio-row" data-seg="applicantType">
-            ${['Salaried', 'Business / Self-Employed'].map(t => `<div class="card-radio ${F.applicantType === t ? 'active' : ''}" data-val="${t}">${t}</div>`).join('')}
-          </div>
-          ${err('applicantType')}
-          ${F.applicantType === 'Salaried' ? `<div style="font-size:12px;color:var(--slate);margin-top:6px;">Step 4 will collect your employer details.</div>` : ''}
-          ${F.applicantType === 'Business / Self-Employed' ? `<div style="font-size:12px;color:var(--teal);margin-top:6px;">Step 4 will collect your business details. No employer fields needed.</div>` : ''}
-        </div>
-      </div>
-      <div class="field">
-        <label class="field-label">Loan Product(s) — select one or more</label>
-        <div class="loan-product-picker ${ec('loanProducts')}">
-          ${LOAN_PRODUCT_CATEGORIES.map(cat => `
-            <div class="loan-product-group">
-              <div class="loan-product-group-title">${cat.category}</div>
-              <div class="loan-product-group-items">
-                ${cat.products.map(p => `
-                  <label class="loan-product-item">
-                    <input type="checkbox" data-loan-product="${p}" ${F.loanProducts.includes(p) ? 'checked' : ''}/>
-                    <span>${p}</span>
-                  </label>
-                `).join('')}
-              </div>
-            </div>
-          `).join('')}
-        </div>
-        ${err('loanProducts')}
-      </div>
-      <div class="modal-section-title">Personal Details</div>
-      <div class="grid3">
-        <div class="field"><label class="field-label">First Name</label>
-          <input type="text" data-f="firstName" class="${ec('firstName')}" value="${F.firstName}"/>${err('firstName')}</div>
-        <div class="field"><label class="field-label">Middle Name</label>
-          <input type="text" data-f="middleName" value="${F.middleName}"/></div>
-        <div class="field"><label class="field-label">Last Name</label>
-          <input type="text" data-f="lastName" class="${ec('lastName')}" value="${F.lastName}"/>${err('lastName')}</div>
-      </div>
-      <div class="grid3">
-        <div class="field"><label class="field-label">Gender</label>
-          <div class="segmented" data-seg="gender">
-            ${['Male', 'Female', 'Other'].map(g => `<button type="button" class="${F.gender === g ? 'active' : ''}" data-val="${g}">${g}</button>`).join('')}
-          </div>${err('gender')}</div>
-        <div class="field"><label class="field-label">Marital Status</label>
-          <select data-f="maritalStatus" class="${ec('maritalStatus')}">
-            <option value="">Select…</option>
-            ${['Single', 'Married', 'Divorced', 'Widowed'].map(o => `<option ${F.maritalStatus === o ? 'selected' : ''}>${o}</option>`).join('')}
-          </select>${err('maritalStatus')}</div>
-        <div class="field"><label class="field-label">Education</label>
-          <select data-f="education">
-            <option value="">Select…</option>
-            ${['High School', 'Graduate', 'Post Graduate', 'Doctorate', 'Other'].map(o => `<option ${F.education === o ? 'selected' : ''}>${o}</option>`).join('')}
-          </select></div>
-      </div>
-      <div class="grid3">
-        <div class="field"><label class="field-label">Date of Birth</label>
-          <input type="date" data-f="dob" class="${ec('dob')}" value="${formatDobForInput(F.dob)}"/>${err('dob')}</div>
-        <div class="field"><label class="field-label">PAN Card Available?</label>
-          <select data-f="panAvailable" onchange="render()">
-            <option ${F.panAvailable === 'Yes' ? 'selected' : ''} value="Yes">Yes — Available</option>
-            <option ${F.panAvailable === 'No' ? 'selected' : ''} value="No">No — Not Available</option>
-          </select>
-        </div>
-        <div class="field"><label class="field-label">Aadhaar Card Available?</label>
-          <select data-f="aadhaarAvailable" onchange="render()">
-            <option ${F.aadhaarAvailable === 'Yes' ? 'selected' : ''} value="Yes">Yes — Available</option>
-            <option ${F.aadhaarAvailable === 'No' ? 'selected' : ''} value="No">No — Not Available</option>
-          </select>
-        </div>
-      </div>
-      <div class="grid2">
-        <div class="field"><label class="field-label">Father's Full Name</label>
-          <input type="text" data-f="fatherName" class="${ec('fatherName')}" value="${F.fatherName}"/>${err('fatherName')}</div>
-        <div class="field"><label class="field-label">Mother's Maiden Name</label>
-          <input type="text" data-f="mothersMaidenName" class="${ec('mothersMaidenName')}" value="${F.mothersMaidenName}"/>${err('mothersMaidenName')}</div>
-      </div>
-    `;
-      }
-      if (step === 1) {
-        return `
-      <div class="field"><label class="field-label">Address</label>
-        <div class="addr-group ${ec('currAddress')}" data-addr="currAddress">
-          <input placeholder="House No., Building Name" value="${addrVal(F.currAddress, 0)}" oninput="addrInput(this)"/>
-          <input placeholder="Street, Area / Locality" value="${addrVal(F.currAddress, 1)}" oninput="addrInput(this)"/>
-          <input placeholder="Landmark" value="${addrVal(F.currAddress, 2)}" oninput="addrInput(this)"/>
-        </div>${err('currAddress')}</div>
-      <div class="grid3">
-        <div class="field"><label class="field-label">City</label>
-          <input type="text" data-f="currCity" class="${ec('currCity')}" value="${F.currCity}"/>${err('currCity')}</div>
-        <div class="field"><label class="field-label">State</label>
-          <select data-f="currState" class="${ec('currState')}"><option value="">Select state…</option>${stateOptionsHtml(F.currState)}</select>${err('currState')}</div>
-        <div class="field"><label class="field-label">Pin Code</label>
-          <input type="text" data-f="currPincode" class="${ec('currPincode')}" maxlength="6" value="${F.currPincode}"/>${err('currPincode')}</div>
-      </div>
-      <div class="field"><label class="field-label">Occupancy Type</label>
-        <div class="card-radio-row" data-seg="currOccupancy">
-          ${['Owned', 'Rented', 'Company Provided', 'Parental'].map(o => `<div class="card-radio ${F.currOccupancy === o ? 'active' : ''}" data-val="${o}">${o}</div>`).join('')}
-        </div>${err('currOccupancy')}</div>
-      <div class="grid2">
-        <div class="field"><label class="field-label">Vintage (Years at Residence)</label>
-          <select data-f="currVintage">
-            <option value="">Select…</option>
-            ${['< 1 year', '1–3 years', '3–5 years', '5–10 years', '10+ years'].map(o => `<option ${F.currVintage === o ? 'selected' : ''}>${o}</option>`).join('')}
-          </select></div>
-        <div class="field"><label class="field-label">Contact No.</label>
-          <input type="tel" data-f="currContact" class="${ec('currContact')}" maxlength="10" value="${F.currContact}"/>${err('currContact')}</div>
-      </div>
-    `;
-      }
-      if (step === 2) {
-        return `
-      <div class="smart-copy">
-        <span>Permanent Address matches my Current Address</span>
-        <div class="switch ${F.sameAsCurrent ? 'on' : ''}" data-action="toggle-same"></div>
-      </div>
-      ${F.sameAsCurrent ? `<div style="color:var(--slate);font-size:13.5px;margin-bottom:20px;">Using current residential address on file. Toggle off to enter a different permanent address.</div>` : `
-      <div class="field"><label class="field-label">Address</label>
-        <div class="addr-group ${ec('permAddress')}" data-addr="permAddress">
-          <input placeholder="House No., Building Name" value="${addrVal(F.permAddress, 0)}" oninput="addrInput(this)"/>
-          <input placeholder="Street, Area / Locality" value="${addrVal(F.permAddress, 1)}" oninput="addrInput(this)"/>
-          <input placeholder="Landmark" value="${addrVal(F.permAddress, 2)}" oninput="addrInput(this)"/>
-        </div>${err('permAddress')}</div>
-      <div class="grid3">
-        <div class="field"><label class="field-label">City</label>
-          <input type="text" data-f="permCity" class="${ec('permCity')}" value="${F.permCity}"/>${err('permCity')}</div>
-        <div class="field"><label class="field-label">State</label>
-          <select data-f="permState" class="${ec('permState')}"><option value="">Select state…</option>${stateOptionsHtml(F.permState)}</select>${err('permState')}</div>
-        <div class="field"><label class="field-label">Pin Code</label>
-          <input type="text" data-f="permPincode" class="${ec('permPincode')}" maxlength="6" value="${F.permPincode}"/>${err('permPincode')}</div>
-      </div>
-      <div class="field"><label class="field-label">Occupancy Type</label>
-        <div class="card-radio-row" data-seg="permOccupancy">
-          ${['Owned', 'Rented', 'Company Provided', 'Parental'].map(o => `<div class="card-radio ${F.permOccupancy === o ? 'active' : ''}" data-val="${o}">${o}</div>`).join('')}
-        </div></div>
-      <div class="field"><label class="field-label">Vintage</label>
-          <select data-f="permVintage">
-            <option value="">Select…</option>
-            ${['< 1 year', '1–3 years', '3–5 years', '5–10 years', '10+ years'].map(o => `<option ${F.permVintage === o ? 'selected' : ''}>${o}</option>`).join('')}
-          </select></div>
-      `}
-      <div class="grid3" style="margin-top:${F.sameAsCurrent ? '0' : '0'}">
-        <div class="field"><label class="field-label">Distance from Branch (km)</label>
-          <input type="number" data-f="permDistance" step="0.1" value="${F.permDistance}"/></div>
-        <div class="field"><label class="field-label">Email ID</label>
-          <input type="email" data-f="permEmail" class="${ec('permEmail')}" value="${F.permEmail}"/>${err('permEmail')}</div>
-        <div class="field"><label class="field-label">Secondary Contact No.</label>
-          <input type="tel" data-f="permContact" maxlength="10" value="${F.permContact}"/></div>
-      </div>
-    `;
-      }
-      if (step === 3) {
-        const isBusiness = F.applicantType === 'Business / Self-Employed';
-        if (isBusiness) {
-          return `
-        <div style="padding:10px 16px;background:rgba(31,138,112,.08);border-radius:8px;border:1.5px solid rgba(31,138,112,.25);margin-bottom:22px;font-size:13.5px;color:var(--teal);font-weight:600;">
-          Business / Self-Employed — no salaried employer fields required.
-        </div>
-        <div class="grid2">
-          <div class="field"><label class="field-label">Business / Firm Name</label>
-            <input type="text" data-f="businessName" class="${ec('businessName')}" value="${F.businessName}"/>${err('businessName')}</div>
-          <div class="field"><label class="field-label">Business Type</label>
-            <select data-f="businessType" class="${ec('businessType')}">
-              <option value="">Select…</option>
-              ${['Proprietorship', 'Partnership', 'Private Limited', 'LLP', 'HUF', 'Trust', 'Other'].map(o => `<option ${F.businessType === o ? 'selected' : ''}>${o}</option>`).join('')}
-            </select>${err('businessType')}</div>
-        </div>
-        <div class="field"><label class="field-label">Business Address</label>
-          <div class="addr-group ${ec('businessAddress')}" data-addr="businessAddress">
-            <input placeholder="Office / Shop No., Building Name" value="${addrVal(F.businessAddress, 0)}" oninput="addrInput(this)"/>
-            <input placeholder="Street, Area / Locality" value="${addrVal(F.businessAddress, 1)}" oninput="addrInput(this)"/>
-            <input placeholder="Landmark" value="${addrVal(F.businessAddress, 2)}" oninput="addrInput(this)"/>
-          </div>${err('businessAddress')}</div>
-        <div class="grid3">
-          <div class="field"><label class="field-label">Business Vintage</label>
-            <select data-f="businessVintage">
-              <option value="">Select…</option>
-              ${['< 1 year', '1–3 years', '3–5 years', '5–10 years', '10+ years'].map(o => `<option ${F.businessVintage === o ? 'selected' : ''}>${o}</option>`).join('')}
-            </select></div>
-          <div class="field"><label class="field-label">GST Number (if applicable)</label>
-            <input type="text" data-f="gstNumber" placeholder="22AAAAA0000A1Z5" value="${F.gstNumber}"/></div>
-          <div class="field"><label class="field-label">Business Contact No.</label>
-            <input type="tel" data-f="businessContact" maxlength="10" value="${F.businessContact}"/></div>
-        </div>
-      `;
-        }
-        // Salaried / default
-        return `
-      <div style="padding:10px 16px;background:rgba(18,33,61,.05);border-radius:8px;border:1.5px solid var(--line);margin-bottom:22px;font-size:13.5px;color:var(--slate);font-weight:600;">
-        Salaried Employee — enter your current employer's details below.
-      </div>
-      <div class="grid2">
-        <div class="field"><label class="field-label">Employer Name</label>
-          <input type="text" data-f="employerName" class="${ec('employerName')}" value="${F.employerName}"/>${err('employerName')}</div>
-        <div class="field"><label class="field-label">Designation</label>
-          <input type="text" data-f="designation" class="${ec('designation')}" value="${F.designation}"/>${err('designation')}</div>
-      </div>
-      <div class="field"><label class="field-label">Office Address</label>
-        <div class="addr-group ${ec('officeAddress')}" data-addr="officeAddress">
-          <input placeholder="Office No., Building Name" value="${addrVal(F.officeAddress, 0)}" oninput="addrInput(this)"/>
-          <input placeholder="Street, Area / Locality" value="${addrVal(F.officeAddress, 1)}" oninput="addrInput(this)"/>
-          <input placeholder="Landmark" value="${addrVal(F.officeAddress, 2)}" oninput="addrInput(this)"/>
-        </div>${err('officeAddress')}</div>
-      <div class="grid3">
-        <div class="field"><label class="field-label">Vintage (Years Employed)</label>
-          <select data-f="empVintage">
-            <option value="">Select…</option>
-            ${['< 1 year', '1–3 years', '3–5 years', '5–10 years', '10+ years'].map(o => `<option ${F.empVintage === o ? 'selected' : ''}>${o}</option>`).join('')}
-          </select></div>
-        <div class="field"><label class="field-label">Distance from Branch (km)</label>
-          <input type="number" step="0.1" data-f="empDistance" value="${F.empDistance}"/></div>
-        <div class="field"><label class="field-label">Work Contact No.</label>
-          <input type="tel" data-f="empContact" maxlength="10" value="${F.empContact}"/></div>
-      </div>
-      <div class="field"><label class="field-label">Work Email ID</label>
-        <input type="email" data-f="empEmail" class="${ec('empEmail')}" value="${F.empEmail}"/>${err('empEmail')}</div>
-    `;
-      }
-    }
-
-    const REQUIRED_BY_STEP = {
-      0: ['applicantRole', 'applicantType', 'firstName', 'lastName', 'gender', 'maritalStatus', 'dob', 'fatherName', 'mothersMaidenName'],
-      1: ['currAddress', 'currCity', 'currState', 'currPincode', 'currOccupancy', 'currContact'],
-      2: (F) => F.sameAsCurrent ? ['permEmail'] : ['permAddress', 'permCity', 'permState', 'permPincode', 'permEmail'],
-      3: (F) => F.applicantType === 'Business / Self-Employed'
-        ? ['businessName', 'businessType', 'businessAddress']
-        : ['employerName', 'officeAddress', 'designation'],
-    };
-
-    function validateStep(step) {
-      // No mandatory fields — always valid
-      state.errors = {};
-      return true;
     }
 
     /* ---------------- SUCCESS ---------------- */
@@ -8935,26 +8897,34 @@
       }
     }
 
-    async function loadApplications() {
+    let _initialFolderSyncDone = false;
+    async function loadApplications(forceFolderScan = false) {
       let apiApps = [];
+      let apiOk = false;
       try {
         apiApps = await apiRequest('/applications');
+        apiOk = Array.isArray(apiApps);
       } catch (e) {
         console.warn('API loadApplications failed, using local storage / IndexedDB fallback:', e.message);
       }
 
-      try {
-        const folderRes = await apiRequest('/sync-folder-applications');
-        if (folderRes && folderRes.success && Array.isArray(folderRes.applications)) {
-          if (!Array.isArray(apiApps)) apiApps = [];
-          folderRes.applications.forEach(fa => {
-            const fKey = String(fa.appNo || fa.id);
-            if (!apiApps.some(a => String(a.appNo || a.id) === fKey)) {
-              apiApps.push(fa);
+      if (!apiOk || !_initialFolderSyncDone || forceFolderScan) {
+        _initialFolderSyncDone = true;
+        try {
+          const folderRes = await apiRequest('/sync-folder-applications');
+          if (folderRes && folderRes.success && Array.isArray(folderRes.applications)) {
+            if (!Array.isArray(apiApps)) apiApps = [];
+            const apiKeySet = new Set(apiApps.map(a => String(a.appNo || a.id)));
+            for (const fa of folderRes.applications) {
+              const fKey = String(fa.appNo || fa.id);
+              if (!apiKeySet.has(fKey)) {
+                apiApps.push(fa);
+                apiKeySet.add(fKey);
+              }
             }
-          });
-        }
-      } catch (_) { }
+          }
+        } catch (_) { }
+      }
 
       let local = getLocalApplications() || [];
       if (!local.length) {
@@ -9352,80 +9322,7 @@
         };
       });
 
-      document.querySelectorAll('[data-f]').forEach(el => {
-        if (el.classList.contains('spf-amount-input')) {
-          el.oninput = el.onchange = () => formatCurrencyInput(el, el.dataset.f);
-          return;
-        }
-        const fieldName = el.dataset.f;
-        const isSelect = el.tagName === 'SELECT';
-        const needsRenderFields = ['applicantType', 'panAvailable', 'aadhaarAvailable'];
-        const handler = (ev) => {
-          state.form[fieldName] = el.value;
-          if (fieldName === 'dob') {
-            const age = calculateAge(el.value);
-            state.form.age = (age !== null && !isNaN(age)) ? String(age) : '';
-            const span = document.getElementById('spf-age-display');
-            if (span) span.textContent = (age !== null && !isNaN(age)) ? `(Age: ${age} yrs)` : '(Age: —)';
-          }
-          if (fieldName === 'applicantType' && state.fdData) {
-            const isBiz = String(el.value || '').toLowerCase().includes('business') || String(el.value || '').toLowerCase().includes('self');
-            state.fdData.borrowerType = isBiz ? 'Business' : 'Salaried';
-          }
-          if (ev && ev.type === 'change' && (isSelect || needsRenderFields.includes(fieldName))) {
-            render();
-          }
-        };
-        if (isSelect) {
-          el.onchange = handler;
-        } else {
-          el.oninput = el.onchange = handler;
-        }
-      });
-
-      document.querySelectorAll('[data-seg] button, [data-seg].card-radio-row').forEach(() => { });
-      document.querySelectorAll('[data-seg] button, [data-seg] .card-radio').forEach(el => {
-        el.onclick = () => {
-          const group = el.parentElement.dataset.seg;
-          state.form[group] = el.dataset.val;
-          renderInPlace();
-        };
-      });
-
-      document.querySelectorAll('[data-loan-product]').forEach(el => {
-        el.onchange = () => {
-          const p = el.dataset.loanProduct;
-          const list = state.form.loanProducts;
-          const idx = list.indexOf(p);
-          if (el.checked && idx === -1) list.push(p);
-          if (!el.checked && idx !== -1) list.splice(idx, 1);
-        };
-      });
-
-      const toggle = document.querySelector('[data-action="toggle-same"]');
-      if (toggle) {
-        toggle.onclick = () => {
-          state.form.sameAsCurrent = !state.form.sameAsCurrent;
-          if (state.form.sameAsCurrent) {
-            state.form.permAddress = state.form.currAddress;
-            state.form.permCity = state.form.currCity;
-            state.form.permState = state.form.currState;
-            state.form.permPincode = state.form.currPincode;
-            state.form.permOccupancy = state.form.currOccupancy;
-            state.form.permVintage = state.form.currVintage;
-          }
-          render();
-        };
-      }
-
-      const backBtn = document.querySelector('[data-action="back"]');
-      if (backBtn) backBtn.onclick = () => { state.step = Math.max(0, state.step - 1); render(); };
-
-      const nextBtn = document.querySelector('[data-action="next"]');
-      if (nextBtn) nextBtn.onclick = () => {
-        if (validateStep(state.step)) { state.step = Math.min(3, state.step + 1); render(); }
-        else render();
-      };
+      // Unified single-page form [data-f] binding (bound below at .spf-input[data-f])
 
       const submitBtn = document.querySelector('[data-action="submit"]');
       if (submitBtn) submitBtn.onclick = async () => {
@@ -10116,21 +10013,22 @@
         };
       }
 
-      // Single-page form inputs
+      // Unified single-page form inputs
       document.querySelectorAll('.spf-input[data-f]').forEach(el => {
         if (el.classList.contains('spf-amount-input')) {
           el.oninput = el.onchange = () => formatCurrencyInput(el, el.dataset.f);
           return;
         }
         el.oninput = el.onchange = () => {
-          state.form[el.dataset.f] = el.value;
+          const fieldName = el.dataset.f;
+          state.form[fieldName] = el.value;
           if (state.form.sameAsCurrent) {
-            if (el.dataset.f === 'currAddress') state.form.permAddress = el.value;
-            if (el.dataset.f === 'currCity') state.form.permCity = el.value;
-            if (el.dataset.f === 'currState') state.form.permState = el.value;
-            if (el.dataset.f === 'currPincode') state.form.permPincode = el.value;
+            if (fieldName === 'currAddress') state.form.permAddress = el.value;
+            if (fieldName === 'currCity') state.form.permCity = el.value;
+            if (fieldName === 'currState') state.form.permState = el.value;
+            if (fieldName === 'currPincode') state.form.permPincode = el.value;
           }
-          if (el.dataset.f === 'dob') {
+          if (fieldName === 'dob') {
             const age = calculateAge(el.value);
             state.form.age = (age !== null && !isNaN(age)) ? String(age) : '';
             const span = document.getElementById('spf-age-display');
@@ -10138,7 +10036,13 @@
               span.textContent = (age !== null && !isNaN(age)) ? `(Age: ${age} yrs)` : '(Age: —)';
             }
           }
-          if (el.dataset.f === 'applicantType') render();
+          if (fieldName === 'applicantType') {
+            if (state.fdData) {
+              const isBiz = String(el.value || '').toLowerCase().includes('business') || String(el.value || '').toLowerCase().includes('self');
+              state.fdData.borrowerType = isBiz ? 'Business' : 'Salaried';
+            }
+            render();
+          }
         };
       });
 
@@ -10719,7 +10623,7 @@
 
         await deleteDmRecord(id);
         if (appId) {
-          try { await deleteApplicationApi(id, appId); } catch (_) { }
+          try { await deleteApplicationApi(appId, appId); } catch (_) { }
         }
 
         state.dmData = (state.dmData || []).filter(r => String(r.id) !== String(id) && (!appId || String(r.appId) !== String(appId)));
@@ -10763,7 +10667,7 @@
       for (const r of removedRecs) {
         try {
           await deleteDmRecord(r.id);
-          if (r.appId) await deleteApplicationApi(r.id, r.appId);
+          if (r.appId) await deleteApplicationApi(r.appId, r.appId);
         } catch (_) { }
       }
       const removedIds = new Set(removedRecs.map(r => String(r.id)));
@@ -10874,22 +10778,24 @@
       if (!selectedCount) return;
       if (!confirm(`⚠️ PERMANENT DELETE SELECTED:\n\nAre you sure you want to permanently delete the ${selectedCount} selected records from the database?\n\nThis CANNOT be undone.`)) return;
 
+      const removeKeys = new Set();
+      const deletedAppIds = new Set();
       for (const id of state.dmSelectedIds) {
         const rec = (state.dmData || []).find(r => String(r.id) === String(id) || (r.appId && String(r.appId) === String(id)));
-        const appId = rec ? (rec.appId || rec.app_id || '') : '';
+        if (rec) dmRecordKeys(rec).forEach(k => removeKeys.add(k));
+        else removeKeys.add('id:' + String(id));
+        const appId = rec ? String(rec.appId || rec.app_id || '').trim() : '';
+        if (appId) deletedAppIds.add(appId);
         try {
           await deleteDmRecord(id);
-          if (appId) await deleteApplicationApi(id, appId);
+          if (appId) await deleteApplicationApi(appId, appId);
         } catch (_) { }
       }
       const selSet = new Set(state.dmSelectedIds.map(String));
-      state.dmData = (state.dmData || []).filter(r => !selSet.has(String(r.id)) && (!r.appId || !selSet.has(String(r.appId))));
-      state.applications = (state.applications || []).filter(a => !selSet.has(String(a.id)) && !selSet.has(String(a.appNo || '')));
+      state.dmData = (state.dmData || []).filter(r => !selSet.has(String(r.id)) && (!r.appId || !deletedAppIds.has(String(r.appId))));
+      state.applications = (state.applications || []).filter(a => !deletedAppIds.has(String(a.appNo || '')));
       setLocalDmData(state.dmData);
       setLocalApplications(state.applications);
-
-      const removeKeys = new Set();
-      state.dmSelectedIds.forEach(id => removeKeys.add('id:' + String(id)));
       setDmHiddenKeys(getDmHiddenKeys().filter(k => !removeKeys.has(k)));
 
       addAuditLog('DM_PERM_DELETE_SELECTED', `Permanently deleted ${selectedCount} selected records from database`);
@@ -14197,17 +14103,20 @@
         state.view = 'admin-login';
       }
 
-      try {
-        const sRes = await fetch('/api/settings');
-        if (sRes.ok) {
-          const sData = await sRes.json();
-          if (sData && sData.exportFolder) state.exportFolder = sData.exportFolder;
-        }
-      } catch (e) { }
+      // Render immediately so user sees UI without waiting on network waterfall
+      render();
 
-      await loadApplications();
-      await loadDmRecords();
-      await loadFdDatasheet();
+      // Load all initial data in parallel
+      await Promise.allSettled([
+        fetch('/api/settings').then(r => r.ok ? r.json() : null).then(sData => {
+          if (sData && sData.exportFolder) state.exportFolder = sData.exportFolder;
+        }).catch(() => {}),
+        loadApplications(),
+        loadDmRecords(),
+        loadFdDatasheet(),
+        loadUsersList()
+      ]);
+
       const allInitApps = getAllKnownApplications();
       if (!state.fdData.selectedAppId && allInitApps.length > 0) {
         state.fdData.selectedAppId = allInitApps[0].appNo || allInitApps[0].id;
@@ -14215,7 +14124,6 @@
       if (state.fdData.selectedAppId) {
         try { fdFetchApplicationData(state.fdData.selectedAppId); } catch (_) { }
       }
-      await loadUsersList();
       render();
     })();
   </script>

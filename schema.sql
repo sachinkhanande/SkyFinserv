@@ -49,8 +49,12 @@ CREATE TABLE IF NOT EXISTS `applications` (
 
   `applicant_role`           VARCHAR(30),
   `applicant_type`           VARCHAR(50),
+  `loan_category`            VARCHAR(100),
   `loan_products`            TEXT,
   `loan_sub_category`        VARCHAR(150),
+  `deal_type`                VARCHAR(50),
+  `cibil_score`              INT,
+  `credit_program`           VARCHAR(100),
   `assigned_product`         VARCHAR(150),
 
   `first_name`               VARCHAR(100),
@@ -126,7 +130,10 @@ CREATE TABLE IF NOT EXISTS `applications` (
   `property_details_json`    LONGTEXT,
   `business_details_json`    LONGTEXT,
   `references_json`          LONGTEXT,
-  `documents_checklist_json` LONGTEXT
+  `documents_checklist_json` LONGTEXT,
+  INDEX `idx_apps_created_at` (`created_at`),
+  INDEX `idx_apps_status` (`status`),
+  INDEX `idx_apps_pan` (`pan_number`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Step 5: Loan Tracking Table
@@ -166,6 +173,7 @@ CREATE TABLE IF NOT EXISTS `loan_tracking` (
   `noi`               DECIMAL(15,2),
   `remark`            TEXT,
   `updated_at`        TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX `idx_lt_app_id` (`app_id`),
   CONSTRAINT `fk_tracking_application`
     FOREIGN KEY (`application_id`) REFERENCES `applications`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -204,7 +212,9 @@ CREATE TABLE IF NOT EXISTS `dm_records` (
   `noi_date`        VARCHAR(20),
   `remark`          TEXT,
   `created_at`      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  `updated_at`      TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  `updated_at`      TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX `idx_dm_app_id` (`app_id`),
+  INDEX `idx_dm_created_at` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Step 7: Audit Log Table
@@ -214,7 +224,8 @@ CREATE TABLE IF NOT EXISTS `audit_log` (
   `action`     VARCHAR(100),
   `detail`     TEXT,
   `ip_address` VARCHAR(50),
-  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_audit_created_at` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Step 8: Financial Datasheets Table
@@ -224,7 +235,8 @@ CREATE TABLE IF NOT EXISTS `financial_datasheets` (
   `application_id` VARCHAR(100),
   `datasheet_json` LONGTEXT,
   `created_at`     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  `updated_at`     TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  `updated_at`     TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX `idx_fd_app_id` (`application_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Step 9: App Settings Table
