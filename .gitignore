@@ -28,3 +28,7 @@ Thumbs.db
 
 # Live data files
 data/*.xlsx
+
+# Local machine settings (DB credentials & export paths) - never commit
+app_settings.json
+
